@@ -1,3 +1,5 @@
+import voicePhrases from "./voicePhrases.json";
+
 export type FeedbackCode =
   | "welcome"
   | "hand_missing"
@@ -29,16 +31,25 @@ export class VoiceCoach {
   }
 
   async speak(code: FeedbackCode, volume = 0.85): Promise<void> {
+    return this.speakText(code, FEEDBACK_MESSAGES[code], volume);
+  }
+
+  async speakText(audioId: string, text: string, volume = 0.85): Promise<void> {
     this.stop();
 
-    const audio = new Audio(`/audio/${code}.wav`);
+    if (!(audioId in voicePhrases)) {
+      this.speakWithBrowser(text, volume);
+      return;
+    }
+
+    const audio = new Audio(`/audio/${audioId}.wav`);
     audio.volume = volume;
     this.activeAudio = audio;
 
     try {
       await audio.play();
     } catch {
-      this.speakWithBrowser(FEEDBACK_MESSAGES[code], volume);
+      this.speakWithBrowser(text, volume);
     }
   }
 

@@ -24,21 +24,51 @@ import {
   VoiceCoach,
   type FeedbackCode,
 } from "./lib/voiceCoach";
+import {
+  sampleColorTarget,
+  trackColor,
+  type ColorTarget,
+  type ColorTrackResult,
+} from "./lib/colorTracking";
+import {
+  SUTURE_TECHNIQUES,
+  TECHNIQUE_BY_ID,
+  classifySutureTechnique,
+  getTechniqueMotionCue,
+  type SutureTechniqueId,
+  type TechniquePrediction,
+  type TrajectorySample,
+} from "./lib/sutureTechniques";
+import {
+  loadMovementProfile,
+  loadSessionHistory,
+  observeAuth,
+  saveMovementProfile,
+  saveSessionSummary,
+  signInWithGoogle,
+  signOutGoogle,
+  type AuthUser,
+  type SessionSummary,
+} from "./lib/firebase";
 
 const WASM_PATH =
   "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.0.1/wasm";
 const MODEL_PATH = "/models/hand_landmarker.task";
 const CALIBRATION_DURATION_MS = 10_000;
 const FEEDBACK_COOLDOWN_MS = 5_500;
+const TECHNIQUE_DETECTION_DURATION_MS = 10_000;
 
 type CameraState = "idle" | "loading" | "ready" | "error";
 type FeedbackTone = "neutral" | "attention" | "success";
 
 type Feedback = {
-  code: FeedbackCode;
+  code: string;
   text: string;
   tone: FeedbackTone;
 };
+
+type TrackingTarget = "needle" | "thread";
+type TechniqueMode = "manual" | "automatic";
 
 type SessionStats = {
   elapsedSeconds: number;
@@ -75,6 +105,16 @@ function formatTime(totalSeconds: number): string {
   return `${minutes}:${seconds}`;
 }
 
+function formatSessionDate(value?: string): string {
+  if (!value) return "Agora";
+  return new Intl.DateTimeFormat("pt-BR", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(value));
+}
+
 function Icon({ name }: { name: "camera" | "shield" | "voice" | "hand" }) {
   const paths = {
     camera: (
@@ -103,6 +143,7 @@ function Icon({ name }: { name: "camera" | "shield" | "voice" | "hand" }) {
 export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const trackingCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const detectorRef = useRef<HandLandmarker | null>(null);
   const animationFrameRef = useRef<number | null>(null);
@@ -123,6 +164,31 @@ export default function App() {
   const lastPositiveAtRef = useRef(0);
   const frameCountersRef = useRef({ total: 0, visible: 0 });
   const conditionCountersRef = useRef({ fast: 0, unstable: 0, edge: 0 });
+  const colorTargetsRef = useRef<{
+    needle: ColorTarget | null;
+    thread: ColorTarget | null;
+  }>({ needle: null, thread: null });
+  const needleTrackRef = useRef<ColorTrackResult | null>(null);
+  const threadTrackRef = useRef<ColorTrackResult | null>(null);
+  const previousNeedleRef = useRef<{ point: Point3D; time: number } | null>(null);
+  const techniqueTrajectoryRef = useRef<TrajectorySample[]>([]);
+  const trajectorySourceRef = useRef<"needle" | "hand">("hand");
+  const techniqueModeRef = useRef<TechniqueMode>("manual");
+  const selectedTechniqueRef = useRef<SutureTechniqueId | null>(
+    "simple-interrupted",
+  );
+  const identificationCompletedRef = useRef(false);
+  const predictionRef = useRef<TechniquePrediction | null>(null);
+  const lastTechniqueCueAtRef = useRef(0);
+  const authUserRef = useRef<AuthUser | null>(null);
+  const cloudSyncEnabledRef = useRef(true);
+  const statsRef = useRef<SessionStats>(EMPTY_STATS);
+  const sessionSavedRef = useRef(true);
+  const sessionAggregateRef = useRef({
+    count: 0,
+    steadinessTotal: 0,
+    speedTotal: 0,
+  });
 
   const [cameraState, setCameraState] = useState<CameraState>("idle");
   const [cameraError, setCameraError] = useState("");
@@ -145,6 +211,29 @@ export default function App() {
     tone: "neutral",
   });
   const [stats, setStats] = useState<SessionStats>(EMPTY_STATS);
+  const [techniqueMode, setTechniqueMode] =
+    useState<TechniqueMode>("manual");
+  const [selectedTechniqueId, setSelectedTechniqueId] =
+    useState<SutureTechniqueId | null>("simple-interrupted");
+  const [techniqueStepIndex, setTechniqueStepIndex] = useState(0);
+  const [prediction, setPrediction] =
+    useState<TechniquePrediction | null>(null);
+  const [isIdentifyingTechnique, setIsIdentifyingTechnique] = useState(false);
+  const [trackingTarget, setTrackingTarget] =
+    useState<TrackingTarget | null>(null);
+  const [needleColor, setNeedleColor] = useState<ColorTarget | null>(null);
+  const [threadColor, setThreadColor] = useState<ColorTarget | null>(null);
+  const [needleTrack, setNeedleTrack] =
+    useState<ColorTrackResult | null>(null);
+  const [threadTrack, setThreadTrack] =
+    useState<ColorTrackResult | null>(null);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [cloudSyncEnabled, setCloudSyncEnabled] = useState(true);
+  const [syncStatus, setSyncStatus] = useState<
+    "local" | "loading" | "synced" | "error"
+  >("local");
+  const [sessionHistory, setSessionHistory] = useState<SessionSummary[]>([]);
 
   useEffect(() => {
     sessionRunningRef.current = isSessionRunning;
@@ -166,6 +255,66 @@ export default function App() {
     volumeRef.current = volume;
   }, [volume]);
 
+  useEffect(() => {
+    techniqueModeRef.current = techniqueMode;
+  }, [techniqueMode]);
+
+  useEffect(() => {
+    selectedTechniqueRef.current = selectedTechniqueId;
+  }, [selectedTechniqueId]);
+
+  useEffect(() => {
+    predictionRef.current = prediction;
+  }, [prediction]);
+
+  useEffect(() => {
+    statsRef.current = stats;
+  }, [stats]);
+
+  useEffect(() => {
+    cloudSyncEnabledRef.current = cloudSyncEnabled;
+  }, [cloudSyncEnabled]);
+
+  useEffect(() => {
+    return observeAuth((user) => {
+      authUserRef.current = user;
+      setCurrentUser(user);
+      setAuthReady(true);
+
+      if (!user || !cloudSyncEnabledRef.current) {
+        setSyncStatus("local");
+        setSessionHistory([]);
+        return;
+      }
+
+      setSyncStatus("loading");
+      void Promise.all([
+        loadMovementProfile(user.uid),
+        loadSessionHistory(user.uid),
+      ])
+        .then(async ([cloudProfile, history]) => {
+          if (cloudProfile) {
+            profileRef.current = cloudProfile;
+            dominantHandRef.current = cloudProfile.dominantHand;
+            setProfile(cloudProfile);
+            setDominantHand(cloudProfile.dominantHand);
+            localStorage.setItem(
+              "sutura-guiada:calibration",
+              JSON.stringify(cloudProfile),
+            );
+          } else if (profileRef.current) {
+            await saveMovementProfile(user.uid, profileRef.current);
+          }
+          setSessionHistory(history);
+          setSyncStatus("synced");
+        })
+        .catch((error) => {
+          console.error("Falha ao sincronizar dados", error);
+          setSyncStatus("error");
+        });
+    });
+  }, []);
+
   const profileDate = useMemo(() => {
     if (!profile) return null;
     return new Intl.DateTimeFormat("pt-BR", {
@@ -173,6 +322,10 @@ export default function App() {
       month: "short",
     }).format(new Date(profile.createdAt));
   }, [profile]);
+
+  const activeTechnique = selectedTechniqueId
+    ? TECHNIQUE_BY_ID[selectedTechniqueId]
+    : null;
 
   const deliverFeedback = useCallback(
     (
@@ -195,6 +348,33 @@ export default function App() {
       }
       if (voiceEnabledRef.current) {
         void voiceCoachRef.current.speak(code, volumeRef.current);
+      }
+      return true;
+    },
+    [],
+  );
+
+  const deliverCustomFeedback = useCallback(
+    (
+      audioId: string,
+      text: string,
+      tone: FeedbackTone = "neutral",
+      force = false,
+    ): boolean => {
+      const now = performance.now();
+      if (!force && now - lastFeedbackAtRef.current < FEEDBACK_COOLDOWN_MS) {
+        return false;
+      }
+      lastFeedbackAtRef.current = now;
+      setFeedback({ code: audioId, text, tone });
+      if (sessionRunningRef.current) {
+        setStats((current) => ({
+          ...current,
+          feedbackCount: current.feedbackCount + 1,
+        }));
+      }
+      if (voiceEnabledRef.current) {
+        void voiceCoachRef.current.speakText(audioId, text, volumeRef.current);
       }
       return true;
     },
@@ -226,8 +406,270 @@ export default function App() {
     );
     profileRef.current = newProfile;
     setProfile(newProfile);
+    if (authUserRef.current && cloudSyncEnabledRef.current) {
+      setSyncStatus("loading");
+      void saveMovementProfile(authUserRef.current.uid, newProfile)
+        .then(() => setSyncStatus("synced"))
+        .catch((error) => {
+          console.error("Falha ao salvar calibração", error);
+          setSyncStatus("error");
+        });
+    }
     deliverFeedback("calibration_complete", "success", true);
   }, [deliverFeedback]);
+
+  const appendTechniqueTrajectory = useCallback(
+    (
+      point: Point3D,
+      speed: number,
+      timestamp: number,
+      source: "needle" | "hand",
+    ) => {
+      if (!sessionRunningRef.current) return;
+      trajectorySourceRef.current = source;
+      techniqueTrajectoryRef.current = [
+        ...techniqueTrajectoryRef.current.slice(-179),
+        { point, speed, timestamp },
+      ];
+
+      const selected = selectedTechniqueRef.current;
+      if (selected) {
+        if (timestamp - lastTechniqueCueAtRef.current > 13_000) {
+          const cue = getTechniqueMotionCue(
+            selected,
+            techniqueTrajectoryRef.current,
+          );
+          if (
+            cue &&
+            deliverCustomFeedback(cue.id, cue.text, "attention")
+          ) {
+            lastTechniqueCueAtRef.current = timestamp;
+          }
+        }
+        return;
+      }
+
+      if (
+        techniqueModeRef.current !== "automatic" ||
+        identificationCompletedRef.current
+      ) {
+        return;
+      }
+
+      const detected = classifySutureTechnique(techniqueTrajectoryRef.current);
+      if (!detected) return;
+      const adjusted: TechniquePrediction = {
+        ...detected,
+        confidence:
+          source === "needle"
+            ? detected.confidence
+            : Math.min(0.72, detected.confidence * 0.82),
+      };
+      setPrediction(adjusted);
+
+      if (
+        adjusted.features.durationSeconds <
+        TECHNIQUE_DETECTION_DURATION_MS / 1000
+      ) {
+        return;
+      }
+
+      identificationCompletedRef.current = true;
+      setIsIdentifyingTechnique(false);
+      const technique = TECHNIQUE_BY_ID[adjusted.techniqueId];
+      if (adjusted.confidence >= 0.74) {
+        selectedTechniqueRef.current = adjusted.techniqueId;
+        setSelectedTechniqueId(adjusted.techniqueId);
+        setTechniqueStepIndex(0);
+        deliverCustomFeedback(
+          `detected_${adjusted.techniqueId}`,
+          `Técnica provável: ${technique.name}. Continue e confirme a seleção quando desejar.`,
+          "success",
+          true,
+        );
+      } else {
+        sessionRunningRef.current = false;
+        setIsSessionRunning(false);
+        deliverCustomFeedback(
+          "technique_confirmation_needed",
+          `O padrão mais próximo é ${technique.name}, mas preciso da sua confirmação.`,
+          "attention",
+          true,
+        );
+      }
+    },
+    [deliverCustomFeedback],
+  );
+
+  const processInstrumentTracking = useCallback(
+    (video: HTMLVideoElement, timestamp: number) => {
+      if (!trackingCanvasRef.current) {
+        trackingCanvasRef.current = document.createElement("canvas");
+      }
+      const processingCanvas = trackingCanvasRef.current;
+      processingCanvas.width = 320;
+      processingCanvas.height = Math.max(
+        180,
+        Math.round((video.videoHeight / video.videoWidth) * 320),
+      );
+      const processingContext = processingCanvas.getContext("2d", {
+        willReadFrequently: true,
+      });
+      if (!processingContext) return;
+      processingContext.drawImage(
+        video,
+        0,
+        0,
+        processingCanvas.width,
+        processingCanvas.height,
+      );
+      const image = processingContext.getImageData(
+        0,
+        0,
+        processingCanvas.width,
+        processingCanvas.height,
+      );
+
+      const needleResult = colorTargetsRef.current.needle
+        ? trackColor(image, colorTargetsRef.current.needle, {
+            minPixels: 5,
+            stride: 2,
+            hueTolerance: 16,
+            saturationTolerance: 0.28,
+            valueTolerance: 0.34,
+          })
+        : null;
+      const threadResult = colorTargetsRef.current.thread
+        ? trackColor(image, colorTargetsRef.current.thread, {
+            minPixels: 4,
+            stride: 2,
+            hueTolerance: 20,
+            saturationTolerance: 0.34,
+            valueTolerance: 0.4,
+          })
+        : null;
+
+      needleTrackRef.current = needleResult;
+      threadTrackRef.current = threadResult;
+      setNeedleTrack(needleResult);
+      setThreadTrack(threadResult);
+
+      const canvas = canvasRef.current;
+      const context = canvas?.getContext("2d");
+      if (!canvas || !context) return;
+
+      if (threadResult) {
+        context.save();
+        context.fillStyle = "#38d6ff";
+        context.globalAlpha = 0.34;
+        for (const point of threadResult.points) {
+          context.beginPath();
+          context.arc(
+            point.x * canvas.width,
+            point.y * canvas.height,
+            3.5,
+            0,
+            Math.PI * 2,
+          );
+          context.fill();
+        }
+        context.restore();
+      }
+
+      if (needleResult) {
+        const point = { x: needleResult.x, y: needleResult.y, z: 0 };
+        const previous = previousNeedleRef.current;
+        const speed = previous
+          ? calculateSpeed(previous.point, point, timestamp - previous.time)
+          : 0;
+        previousNeedleRef.current = { point, time: timestamp };
+        appendTechniqueTrajectory(point, speed, timestamp, "needle");
+
+        const trail = techniqueTrajectoryRef.current.slice(-36);
+        if (trail.length > 1 && trajectorySourceRef.current === "needle") {
+          context.save();
+          context.strokeStyle = "#ffd166";
+          context.lineWidth = 3;
+          context.globalAlpha = 0.78;
+          context.beginPath();
+          trail.forEach((sample, index) => {
+            const x = sample.point.x * canvas.width;
+            const y = sample.point.y * canvas.height;
+            if (index === 0) context.moveTo(x, y);
+            else context.lineTo(x, y);
+          });
+          context.stroke();
+          context.restore();
+        }
+
+        context.save();
+        context.strokeStyle = "#ffd166";
+        context.fillStyle = "rgb(255 209 102 / 24%)";
+        context.lineWidth = 4;
+        context.beginPath();
+        context.arc(
+          needleResult.x * canvas.width,
+          needleResult.y * canvas.height,
+          12,
+          0,
+          Math.PI * 2,
+        );
+        context.fill();
+        context.stroke();
+        context.restore();
+      } else {
+        previousNeedleRef.current = null;
+      }
+    },
+    [appendTechniqueTrajectory],
+  );
+
+  const handleTrackingCalibrationClick = (
+    event: React.MouseEvent<HTMLCanvasElement>,
+  ) => {
+    if (!trackingTarget || !trackingCanvasRef.current) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const normalizedX = 1 - (event.clientX - rect.left) / rect.width;
+    const normalizedY = (event.clientY - rect.top) / rect.height;
+    const processingContext = trackingCanvasRef.current.getContext("2d", {
+      willReadFrequently: true,
+    });
+    if (!processingContext) return;
+    const image = processingContext.getImageData(
+      0,
+      0,
+      trackingCanvasRef.current.width,
+      trackingCanvasRef.current.height,
+    );
+    const target = sampleColorTarget(
+      image,
+      normalizedX * image.width,
+      normalizedY * image.height,
+      3,
+    );
+
+    if (target.s < 0.24) {
+      setFeedback({
+        code: "tracking_low_contrast",
+        text: "A cor escolhida tem pouco contraste. Use agulha de treino marcada e fio colorido sobre fundo neutro.",
+        tone: "attention",
+      });
+      return;
+    }
+
+    colorTargetsRef.current[trackingTarget] = target;
+    if (trackingTarget === "needle") setNeedleColor(target);
+    else setThreadColor(target);
+    setTrackingTarget(null);
+    deliverCustomFeedback(
+      `tracking_${trackingTarget}_ready`,
+      trackingTarget === "needle"
+        ? "Cor da ponta calibrada. Vou acompanhar a trajetória amarela."
+        : "Cor do fio calibrada. Vou destacar o fio em azul.",
+      "success",
+      true,
+    );
+  };
 
   const drawHands = useCallback((landmarks: NormalizedLandmark[][]) => {
     const canvas = canvasRef.current;
@@ -278,6 +720,10 @@ export default function App() {
       setHandVisible(true);
       setDetectedHand(handedness === "Left" ? "Esquerda" : "Direita");
 
+      if (!needleTrackRef.current) {
+        appendTechniqueTrajectory(point, speed, timestamp, "hand");
+      }
+
       if (isCalibratingRef.current) {
         calibrationSamplesRef.current.push({ speed, timestamp });
         const remaining = Math.max(0, calibrationEndRef.current - timestamp);
@@ -296,6 +742,9 @@ export default function App() {
         recentSpeedsRef.current,
         profileRef.current,
       );
+      sessionAggregateRef.current.count += 1;
+      sessionAggregateRef.current.steadinessTotal += assessment.steadiness;
+      sessionAggregateRef.current.speedTotal += assessment.speed;
       const counters = conditionCountersRef.current;
       counters.fast = assessment.tooFast ? counters.fast + 1 : 0;
       counters.unstable = assessment.unstable ? counters.unstable + 1 : 0;
@@ -331,7 +780,7 @@ export default function App() {
         }
       }
     },
-    [deliverFeedback, finishCalibration],
+    [appendTechniqueTrajectory, deliverFeedback, finishCalibration],
   );
 
   const runDetectionLoop = useCallback(() => {
@@ -347,6 +796,7 @@ export default function App() {
         try {
           const result = detector.detectForVideo(video, now);
           drawHands(result.landmarks);
+          processInstrumentTracking(video, now);
 
           if (sessionRunningRef.current) {
             frameCountersRef.current.total += 1;
@@ -388,7 +838,60 @@ export default function App() {
     };
 
     animationFrameRef.current = requestAnimationFrame(detect);
-  }, [deliverFeedback, drawHands, finishCalibration, processMotion]);
+  }, [
+    deliverFeedback,
+    drawHands,
+    finishCalibration,
+    processInstrumentTracking,
+    processMotion,
+  ]);
+
+  const persistCurrentSession = useCallback(() => {
+    const user = authUserRef.current;
+    const techniqueId = selectedTechniqueRef.current;
+    const aggregate = sessionAggregateRef.current;
+    if (
+      sessionSavedRef.current ||
+      !user ||
+      !cloudSyncEnabledRef.current ||
+      !techniqueId ||
+      aggregate.count < 10
+    ) {
+      return;
+    }
+
+    sessionSavedRef.current = true;
+    const currentStats = statsRef.current;
+    const summary: SessionSummary = {
+      techniqueId,
+      durationSeconds: currentStats.elapsedSeconds,
+      averageSteadiness: Math.round(
+        aggregate.steadinessTotal / aggregate.count,
+      ),
+      handVisibility: currentStats.visibility,
+      averageSpeed:
+        Math.round((aggregate.speedTotal / aggregate.count) * 1000) / 1000,
+      feedbackCount: currentStats.feedbackCount,
+      trajectorySource: trajectorySourceRef.current,
+      detectionConfidence: predictionRef.current?.confidence ?? null,
+      createdAt: new Date().toISOString(),
+    };
+
+    setSyncStatus("loading");
+    void saveSessionSummary(user.uid, summary)
+      .then(() => {
+        setSessionHistory((history) => [
+          { ...summary, id: `local-${Date.now()}` },
+          ...history,
+        ]);
+        setSyncStatus("synced");
+      })
+      .catch((error) => {
+        sessionSavedRef.current = false;
+        console.error("Falha ao salvar sessão", error);
+        setSyncStatus("error");
+      });
+  }, []);
 
   const startCamera = useCallback(async () => {
     setCameraState("loading");
@@ -452,6 +955,7 @@ export default function App() {
   }, [runDetectionLoop]);
 
   const stopCamera = useCallback(() => {
+    if (sessionRunningRef.current) persistCurrentSession();
     if (animationFrameRef.current !== null) {
       cancelAnimationFrame(animationFrameRef.current);
       animationFrameRef.current = null;
@@ -461,11 +965,19 @@ export default function App() {
     detectorRef.current?.close();
     detectorRef.current = null;
     voiceCoachRef.current.stop();
+    colorTargetsRef.current = { needle: null, thread: null };
+    needleTrackRef.current = null;
+    threadTrackRef.current = null;
+    setNeedleColor(null);
+    setThreadColor(null);
+    setNeedleTrack(null);
+    setThreadTrack(null);
+    setTrackingTarget(null);
     setCameraState("idle");
     setHandVisible(false);
     setIsSessionRunning(false);
     sessionRunningRef.current = false;
-  }, []);
+  }, [persistCurrentSession]);
 
   useEffect(() => stopCamera, [stopCamera]);
 
@@ -498,19 +1010,185 @@ export default function App() {
     conditionCountersRef.current = { fast: 0, unstable: 0, edge: 0 };
     recentSpeedsRef.current = [];
     previousWristRef.current = null;
+    previousNeedleRef.current = null;
+    techniqueTrajectoryRef.current = [];
+    trajectorySourceRef.current = "hand";
+    lastTechniqueCueAtRef.current = 0;
+    sessionAggregateRef.current = {
+      count: 0,
+      steadinessTotal: 0,
+      speedTotal: 0,
+    };
+    sessionSavedRef.current = false;
+    setPrediction(null);
+    identificationCompletedRef.current = false;
     const now = performance.now();
     sessionStartedAtRef.current = now;
     lastDetectionAtRef.current = now;
     lastPositiveAtRef.current = now;
     sessionRunningRef.current = true;
     setIsSessionRunning(true);
-    deliverFeedback("welcome", "neutral", true);
+    if (techniqueModeRef.current === "automatic") {
+      selectedTechniqueRef.current = null;
+      setSelectedTechniqueId(null);
+      setIsIdentifyingTechnique(true);
+      deliverCustomFeedback(
+        "identify_technique",
+        "Modo automático iniciado. Alinhe a incisão na horizontal e execute a técnica por dez segundos.",
+        "neutral",
+        true,
+      );
+    } else {
+      const technique = selectedTechniqueRef.current
+        ? TECHNIQUE_BY_ID[selectedTechniqueRef.current]
+        : TECHNIQUE_BY_ID["simple-interrupted"];
+      selectedTechniqueRef.current = technique.id;
+      setSelectedTechniqueId(technique.id);
+      const step = technique.steps[techniqueStepIndex];
+      deliverCustomFeedback(step.id, step.instruction, "neutral", true);
+    }
   };
 
   const pauseSession = () => {
+    persistCurrentSession();
     sessionRunningRef.current = false;
     setIsSessionRunning(false);
     deliverFeedback("session_paused", "neutral", true);
+  };
+
+  const changeTechniqueMode = (mode: TechniqueMode) => {
+    if (isSessionRunning || isCalibrating) return;
+    techniqueModeRef.current = mode;
+    setTechniqueMode(mode);
+    setPrediction(null);
+    setIsIdentifyingTechnique(false);
+    if (mode === "manual") {
+      const fallback = selectedTechniqueRef.current ?? "simple-interrupted";
+      selectedTechniqueRef.current = fallback;
+      setSelectedTechniqueId(fallback);
+    } else {
+      selectedTechniqueRef.current = null;
+      setSelectedTechniqueId(null);
+    }
+    setTechniqueStepIndex(0);
+  };
+
+  const selectTechnique = (techniqueId: SutureTechniqueId) => {
+    if (isSessionRunning || isCalibrating) return;
+    selectedTechniqueRef.current = techniqueId;
+    setSelectedTechniqueId(techniqueId);
+    setTechniqueStepIndex(0);
+    setPrediction(null);
+    const technique = TECHNIQUE_BY_ID[techniqueId];
+    setFeedback({
+      code: `selected_${techniqueId}`,
+      text: `${technique.name} selecionada. Revise as etapas antes de iniciar.`,
+      tone: "success",
+    });
+  };
+
+  const confirmPrediction = () => {
+    if (!prediction) return;
+    const technique = TECHNIQUE_BY_ID[prediction.techniqueId];
+    selectedTechniqueRef.current = technique.id;
+    setSelectedTechniqueId(technique.id);
+    setTechniqueStepIndex(0);
+    sessionRunningRef.current = true;
+    setIsSessionRunning(true);
+    deliverCustomFeedback(
+      `confirmed_${technique.id}`,
+      `${technique.name} confirmada. ${technique.steps[0].instruction}`,
+      "success",
+      true,
+    );
+  };
+
+  const changeInstructionStep = (nextIndex: number) => {
+    if (!activeTechnique) return;
+    const bounded = Math.min(
+      activeTechnique.steps.length - 1,
+      Math.max(0, nextIndex),
+    );
+    setTechniqueStepIndex(bounded);
+    const step = activeTechnique.steps[bounded];
+    deliverCustomFeedback(step.id, step.instruction, "neutral", true);
+  };
+
+  const clearInstrumentTracking = () => {
+    colorTargetsRef.current = { needle: null, thread: null };
+    needleTrackRef.current = null;
+    threadTrackRef.current = null;
+    setNeedleColor(null);
+    setThreadColor(null);
+    setNeedleTrack(null);
+    setThreadTrack(null);
+    setTrackingTarget(null);
+  };
+
+  const handleGoogleSignIn = async () => {
+    setSyncStatus("loading");
+    try {
+      await signInWithGoogle();
+    } catch (error) {
+      console.error("Falha no login Google", error);
+      setSyncStatus("error");
+      setFeedback({
+        code: "google_login_error",
+        text: "Não foi possível entrar com o Google. Verifique se o provedor está habilitado no Firebase.",
+        tone: "attention",
+      });
+    }
+  };
+
+  const handleGoogleSignOut = async () => {
+    try {
+      await signOutGoogle();
+      profileRef.current = null;
+      setProfile(null);
+      setDominantHand("Right");
+      dominantHandRef.current = "Right";
+      localStorage.removeItem("sutura-guiada:calibration");
+      setSessionHistory([]);
+      setSyncStatus("local");
+    } catch (error) {
+      console.error("Falha ao sair da conta", error);
+      setSyncStatus("error");
+    }
+  };
+
+  const handleCloudSyncChange = async (enabled: boolean) => {
+    setCloudSyncEnabled(enabled);
+    cloudSyncEnabledRef.current = enabled;
+
+    if (!enabled || !currentUser) {
+      setSyncStatus("local");
+      return;
+    }
+
+    setSyncStatus("loading");
+    try {
+      const [cloudProfile, history] = await Promise.all([
+        loadMovementProfile(currentUser.uid),
+        loadSessionHistory(currentUser.uid),
+      ]);
+      if (cloudProfile) {
+        profileRef.current = cloudProfile;
+        dominantHandRef.current = cloudProfile.dominantHand;
+        setProfile(cloudProfile);
+        setDominantHand(cloudProfile.dominantHand);
+        localStorage.setItem(
+          "sutura-guiada:calibration",
+          JSON.stringify(cloudProfile),
+        );
+      } else if (profileRef.current) {
+        await saveMovementProfile(currentUser.uid, profileRef.current);
+      }
+      setSessionHistory(history);
+      setSyncStatus("synced");
+    } catch (error) {
+      console.error("Falha ao reativar a sincronização", error);
+      setSyncStatus("error");
+    }
   };
 
   const changeDominantHand = (hand: "Left" | "Right") => {
@@ -539,9 +1217,42 @@ export default function App() {
             <strong>Sutura</strong> Guiada
           </span>
         </div>
-        <div className="privacy-pill">
-          <Icon name="shield" />
-          Processamento local
+        <div className="header-actions">
+          <div className={`sync-pill sync-${syncStatus}`}>
+            <Icon name="shield" />
+            {currentUser
+              ? syncStatus === "synced"
+                ? "Dados sincronizados"
+                : syncStatus === "loading"
+                  ? "Sincronizando…"
+                  : syncStatus === "error"
+                    ? "Falha na sincronização"
+                    : "Somente local"
+              : "Vídeo somente local"}
+          </div>
+          {currentUser ? (
+            <div className="account-menu">
+              <span aria-hidden="true">
+                {(currentUser.displayName ?? currentUser.email ?? "U")
+                  .charAt(0)
+                  .toUpperCase()}
+              </span>
+              <div>
+                <strong>{currentUser.displayName ?? "Conta Google"}</strong>
+                <small>Firebase</small>
+              </div>
+              <button onClick={handleGoogleSignOut}>Sair</button>
+            </div>
+          ) : (
+            <button
+              className="google-button"
+              onClick={handleGoogleSignIn}
+              disabled={!authReady || syncStatus === "loading"}
+            >
+              <b aria-hidden="true">G</b>
+              Entrar com Google
+            </button>
+          )}
         </div>
       </header>
 
@@ -551,13 +1262,109 @@ export default function App() {
             <p className="eyebrow">TREINO ASSISTIVO</p>
             <h1>Seu movimento. Seu ritmo. Sua evolução.</h1>
             <p>
-              Feedback acessível para praticar uma passagem simples de sutura,
+              Feedback acessível e específico para cinco técnicas essenciais,
               calibrado a partir do seu próprio padrão motor.
             </p>
           </div>
           <div className="exercise-chip">
-            <span>Exercício atual</span>
-            <strong>Passagem simples</strong>
+            <span>Técnica atual</span>
+            <strong>
+              {activeTechnique?.shortName ??
+                (isIdentifyingTechnique ? "Identificando…" : "Modo automático")}
+            </strong>
+          </div>
+        </section>
+
+        <section className="technique-selector-card" aria-labelledby="technique-selector-title">
+          <div className="technique-selector-heading">
+            <div>
+              <p className="section-kicker">TIPO DE SUTURA</p>
+              <h2 id="technique-selector-title">Escolha ou deixe o app sugerir</h2>
+            </div>
+            <span className="beta-badge">Detecção automática · beta</span>
+          </div>
+          <div className="technique-selector-body">
+            <div>
+              <div className="segmented-control mode-control">
+                <button
+                  className={techniqueMode === "manual" ? "active" : ""}
+                  onClick={() => changeTechniqueMode("manual")}
+                  disabled={isSessionRunning || isCalibrating}
+                >
+                  Seleção manual
+                </button>
+                <button
+                  className={techniqueMode === "automatic" ? "active" : ""}
+                  onClick={() => changeTechniqueMode("automatic")}
+                  disabled={isSessionRunning || isCalibrating}
+                >
+                  Detectar automaticamente
+                </button>
+              </div>
+
+              {techniqueMode === "manual" ? (
+                <label className="technique-select-label">
+                  <span>Técnica para o treino</span>
+                  <select
+                    value={selectedTechniqueId ?? "simple-interrupted"}
+                    onChange={(event) =>
+                      selectTechnique(event.target.value as SutureTechniqueId)
+                    }
+                    disabled={isSessionRunning || isCalibrating}
+                  >
+                    {SUTURE_TECHNIQUES.map((technique) => (
+                      <option key={technique.id} value={technique.id}>
+                        {technique.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <div className="automatic-note">
+                  <strong>Como funciona</strong>
+                  <span>
+                    Alinhe a incisão simulada na horizontal. O app compara dez
+                    segundos de trajetória, ritmo e pausas. Confirme sempre a
+                    sugestão quando a confiança for baixa.
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="technique-summary">
+              {activeTechnique ? (
+                <>
+                  <strong>{activeTechnique.name}</strong>
+                  <span>{activeTechnique.summary}</span>
+                  <small>Meta: {activeTechnique.trainingGoal}</small>
+                </>
+              ) : prediction ? (
+                <>
+                  <strong>
+                    Sugestão: {TECHNIQUE_BY_ID[prediction.techniqueId].name}
+                  </strong>
+                  <span>
+                    Confiança estimada: {Math.round(prediction.confidence * 100)}%
+                    · fonte: {trajectorySourceRef.current === "needle" ? "ponta" : "mão"}
+                  </span>
+                  <button className="button secondary" onClick={confirmPrediction}>
+                    Confirmar e continuar
+                  </button>
+                </>
+              ) : (
+                <>
+                  <strong>
+                    {isIdentifyingTechnique
+                      ? "Analisando o padrão…"
+                      : "Pronto para identificar"}
+                  </strong>
+                  <span>
+                    A trajetória da ponta tem prioridade; sem ela, o app usa a
+                    mão e limita a confiança da sugestão.
+                  </span>
+                </>
+              )}
+            </div>
           </div>
         </section>
 
@@ -584,7 +1391,17 @@ export default function App() {
 
             <div className="video-stage">
               <video ref={videoRef} muted playsInline aria-label="Imagem da câmera" />
-              <canvas ref={canvasRef} aria-hidden="true" />
+              <canvas
+                ref={canvasRef}
+                className={trackingTarget ? "tracking-calibration-active" : ""}
+                aria-hidden={!trackingTarget}
+                aria-label={
+                  trackingTarget
+                    ? `Clique sobre ${trackingTarget === "needle" ? "a marca colorida próxima à ponta da agulha" : "o fio colorido"}`
+                    : undefined
+                }
+                onClick={handleTrackingCalibrationClick}
+              />
               {cameraState !== "ready" && (
                 <div className="camera-placeholder">
                   <span className="placeholder-icon">
@@ -622,6 +1439,71 @@ export default function App() {
                   <span>Área recomendada</span>
                 </div>
               )}
+              {trackingTarget && (
+                <div className="tracking-calibration-overlay" role="status">
+                  <strong>
+                    Clique na imagem sobre {trackingTarget === "needle" ? "a marca da ponta" : "o fio"}
+                  </strong>
+                  <span>Escolha uma área colorida, bem iluminada e diferente do fundo.</span>
+                </div>
+              )}
+            </div>
+
+            <div className="instrument-tracker">
+              <div className="instrument-tracker-heading">
+                <div>
+                  <strong>Ponta da agulha e fio</strong>
+                  <span>Rastreamento por cor · simulador</span>
+                </div>
+                <span className="beta-badge">beta</span>
+              </div>
+              <div className="tracking-target-grid">
+                <button
+                  className={needleColor ? "tracking-target configured" : "tracking-target"}
+                  onClick={() => setTrackingTarget("needle")}
+                  disabled={cameraState !== "ready" || isSessionRunning || isCalibrating}
+                >
+                  <i
+                    style={
+                      needleColor
+                        ? { background: `rgb(${needleColor.r} ${needleColor.g} ${needleColor.b})` }
+                        : undefined
+                    }
+                  />
+                  <span>
+                    <strong>{needleColor ? "Ponta calibrada" : "Calibrar ponta"}</strong>
+                    <small>{needleTrack ? "Visível" : needleColor ? "Não localizada" : "Clique para começar"}</small>
+                  </span>
+                </button>
+                <button
+                  className={threadColor ? "tracking-target configured" : "tracking-target"}
+                  onClick={() => setTrackingTarget("thread")}
+                  disabled={cameraState !== "ready" || isSessionRunning || isCalibrating}
+                >
+                  <i
+                    style={
+                      threadColor
+                        ? { background: `rgb(${threadColor.r} ${threadColor.g} ${threadColor.b})` }
+                        : undefined
+                    }
+                  />
+                  <span>
+                    <strong>{threadColor ? "Fio calibrado" : "Calibrar fio"}</strong>
+                    <small>{threadTrack ? "Visível" : threadColor ? "Não localizado" : "Clique para começar"}</small>
+                  </span>
+                </button>
+              </div>
+              <div className="tracker-disclaimer">
+                <span>
+                  Use agulha exclusiva de treino com marca colorida próxima à ponta e fio contrastante.
+                  Nunca marque nem reutilize material clínico.
+                </span>
+                {(needleColor || threadColor) && (
+                  <button className="text-button" onClick={clearInstrumentTracking}>
+                    Limpar cores
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="camera-footer">
@@ -690,6 +1572,28 @@ export default function App() {
                 </label>
               </div>
 
+              <div className="settings-row cloud-row">
+                <label className="switch-label">
+                  <span>
+                    <Icon name="shield" /> Salvar progresso no Firebase
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={cloudSyncEnabled}
+                    onChange={(event) =>
+                      void handleCloudSyncChange(event.target.checked)
+                    }
+                    disabled={!currentUser}
+                  />
+                  <i aria-hidden="true" />
+                </label>
+                <small>
+                  {currentUser
+                    ? "Sincroniza calibração e métricas agregadas. Vídeos e imagens não são enviados."
+                    : "Entre com Google para recuperar seu padrão e histórico em outros dispositivos."}
+                </small>
+              </div>
+
               <label className="volume-control">
                 <span>Volume</span>
                 <input
@@ -723,6 +1627,73 @@ export default function App() {
             </section>
           </aside>
         </div>
+
+        <section className="technique-guide" aria-labelledby="technique-guide-title">
+          {activeTechnique ? (
+            <>
+              <div className="technique-guide-heading">
+                <div>
+                  <p className="section-kicker">INSTRUÇÃO ESPECÍFICA</p>
+                  <h2 id="technique-guide-title">{activeTechnique.name}</h2>
+                </div>
+                <span>
+                  Etapa {techniqueStepIndex + 1} de {activeTechnique.steps.length}
+                </span>
+              </div>
+              <div className="instruction-layout">
+                <ol className="step-list">
+                  {activeTechnique.steps.map((step, index) => (
+                    <li key={step.id}>
+                      <button
+                        className={index === techniqueStepIndex ? "active" : ""}
+                        onClick={() => changeInstructionStep(index)}
+                      >
+                        <span>{index + 1}</span>
+                        <strong>{step.title}</strong>
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+                <div className="instruction-detail">
+                  <p>{activeTechnique.steps[techniqueStepIndex].instruction}</p>
+                  <div>
+                    <span>O app observa</span>
+                    <strong>{activeTechnique.steps[techniqueStepIndex].observableCue}</strong>
+                  </div>
+                  <small>{activeTechnique.caution}</small>
+                  <div className="instruction-actions">
+                    <button
+                      className="button secondary"
+                      onClick={() => changeInstructionStep(techniqueStepIndex - 1)}
+                      disabled={techniqueStepIndex === 0}
+                    >
+                      Anterior
+                    </button>
+                    <button
+                      className="button secondary"
+                      onClick={() => changeInstructionStep(techniqueStepIndex)}
+                    >
+                      Ouvir instrução
+                    </button>
+                    <button
+                      className="button primary"
+                      onClick={() => changeInstructionStep(techniqueStepIndex + 1)}
+                      disabled={techniqueStepIndex === activeTechnique.steps.length - 1}
+                    >
+                      Próxima etapa
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="guide-placeholder">
+              <p className="section-kicker">INSTRUÇÃO ESPECÍFICA</p>
+              <h2 id="technique-guide-title">Aguardando identificação</h2>
+              <p>Execute a técnica no modo automático ou altere para seleção manual.</p>
+            </div>
+          )}
+        </section>
 
         <section className="metrics-section" aria-labelledby="metrics-title">
           <div className="metrics-heading">
@@ -763,6 +1734,69 @@ export default function App() {
           </div>
         </section>
 
+        <section className="history-section" aria-labelledby="history-title">
+          <div className="metrics-heading">
+            <div>
+              <p className="section-kicker">PROGRESSÃO</p>
+              <h2 id="history-title">Histórico da sua conta</h2>
+            </div>
+            <span>
+              {currentUser
+                ? `${sessionHistory.length} sessões carregadas`
+                : "Entre com Google para sincronizar"}
+            </span>
+          </div>
+          {currentUser ? (
+            sessionHistory.length > 0 ? (
+              <div className="history-list">
+                {sessionHistory.slice(0, 6).map((session) => (
+                  <article key={session.id ?? `${session.createdAt}-${session.techniqueId}`}>
+                    <div>
+                      <strong>
+                        {TECHNIQUE_BY_ID[session.techniqueId]?.shortName ?? session.techniqueId}
+                      </strong>
+                      <span>{formatSessionDate(session.createdAt)}</span>
+                    </div>
+                    <dl>
+                      <div>
+                        <dt>Estabilidade</dt>
+                        <dd>{session.averageSteadiness}%</dd>
+                      </div>
+                      <div>
+                        <dt>Visibilidade</dt>
+                        <dd>{session.handVisibility}%</dd>
+                      </div>
+                      <div>
+                        <dt>Tempo</dt>
+                        <dd>{formatTime(session.durationSeconds)}</dd>
+                      </div>
+                      <div>
+                        <dt>Fonte</dt>
+                        <dd>{session.trajectorySource === "needle" ? "Ponta" : "Mão"}</dd>
+                      </div>
+                    </dl>
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <div className="empty-history">
+                <strong>Nenhuma sessão salva ainda</strong>
+                <span>Conclua e pause um treino para registrar o primeiro resultado.</span>
+              </div>
+            )
+          ) : (
+            <div className="empty-history sign-in-history">
+              <strong>Seu progresso disponível em qualquer dispositivo</strong>
+              <span>
+                A conta armazena somente calibração e métricas agregadas. Nenhum vídeo é enviado.
+              </span>
+              <button className="google-button" onClick={handleGoogleSignIn} disabled={!authReady}>
+                <b aria-hidden="true">G</b> Entrar com Google
+              </button>
+            </div>
+          )}
+        </section>
+
         <section className="safety-note">
           <Icon name="shield" />
           <p>
@@ -774,7 +1808,7 @@ export default function App() {
       </main>
 
       <footer>
-        <span>Sutura Guiada · MVP 0.1</span>
+        <span>Sutura Guiada · MVP 0.2</span>
         <span>Privacidade por padrão</span>
       </footer>
     </div>

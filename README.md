@@ -4,7 +4,7 @@ Treinador web assistivo para prática de sutura. O aplicativo usa a câmera para
 acompanhar movimentos das mãos localmente, cria uma calibração individual e
 fornece orientações visuais e por voz durante o exercício.
 
-> Estado atual: MVP 0.1. Esta é uma ferramenta educacional em desenvolvimento,
+> Estado atual: MVP 0.2. Esta é uma ferramenta educacional em desenvolvimento,
 > não um dispositivo médico e não uma avaliação clínica.
 
 ## O que já funciona
@@ -15,19 +15,38 @@ fornece orientações visuais e por voz durante o exercício.
 - calibração de 10 segundos baseada no padrão motor do usuário;
 - estimativas de velocidade, estabilidade e permanência no enquadramento;
 - feedback com persistência e intervalo mínimo entre mensagens;
-- oito mensagens de voz geradas com `Trelis/piper-pt-br-faber-medium`;
+- 47 mensagens de voz geradas com `Trelis/piper-pt-br-faber-medium`;
+- cinco técnicas com instruções específicas e navegação por etapas;
+- seleção manual ou sugestão automática do tipo de sutura;
+- rastreamento por cor da ponta da agulha de treino e do fio;
+- login Google com sincronização do perfil motor e histórico no Firestore;
 - alternativa pelo sintetizador do navegador se um áudio não puder ser tocado;
 - interface responsiva, controles grandes e suporte a movimento reduzido;
 - armazenamento da calibração somente no navegador;
 - configuração pronta para publicação na Netlify.
 
+## Técnicas incluídas
+
+- simples interrompida;
+- simples contínua;
+- colchoeiro vertical;
+- colchoeiro horizontal;
+- intradérmica contínua.
+
+O modo automático é experimental. Ele compara ritmo, pausas, direção, retorno e
+progressão da trajetória. A ponta calibrada tem prioridade; quando ela não está
+disponível, a mão principal é usada e a confiança máxima é reduzida.
+
 ## Fluxo do MVP
 
 1. Ative a câmera e posicione o pad em uma superfície estável.
 2. Escolha a mão principal.
-3. Faça a calibração movimentando o instrumento no seu ritmo confortável.
-4. Inicie a sessão de **passagem simples**.
-5. O aplicativo acompanha a mão e apresenta uma orientação por vez.
+3. Opcionalmente, calibre a cor da ponta e do fio usando material de simulação
+   contrastante.
+4. Faça a calibração movimentando o instrumento no seu ritmo confortável.
+5. Selecione uma técnica ou use o modo automático.
+6. O aplicativo acompanha mão, ponta e fio e apresenta uma orientação por vez.
+7. Ao pausar, as métricas agregadas são salvas na conta Google conectada.
 
 ## Executar localmente
 
@@ -58,36 +77,45 @@ o fallback da aplicação e cabeçalhos de segurança.
 3. Mantenha `dist` como publish directory.
 4. Publique e confirme a permissão de câmera no domínio HTTPS criado.
 
-Nenhuma variável de ambiente é necessária para o MVP.
+O frontend não exige segredos. A configuração pública do aplicativo Firebase já
+está no código. Antes do primeiro uso, o projeto Firebase precisa ter Google
+Authentication e Cloud Firestore habilitados. Consulte
+[docs/FIREBASE_SETUP.md](docs/FIREBASE_SETUP.md).
 
 ## Arquitetura
 
 ```text
 Câmera do navegador
         ↓
-MediaPipe Hand Landmarker
+MediaPipe + rastreamento calibrado por cor
         ↓
-Extração de movimento (punho)
+Trajetória da mão, ponta e fio
         ↓
 Perfil de calibração local
         ↓
-Motor determinístico de regras
+Seleção/classificação da técnica + regras específicas
         ↓
 Interface + áudios Piper
+        ↓
+Firebase Auth + Firestore (somente métricas)
 ```
 
-As imagens não são enviadas a um servidor. O modelo de mãos está versionado em
+As imagens não são enviadas a um servidor. O Firestore recebe somente o perfil
+numérico de calibração e resumos de sessão. O modelo de mãos está versionado em
 `public/models`, e os arquivos de voz ficam em `public/audio`.
 
 ## Limitações conhecidas
 
-- O MVP rastreia a mão, não a ponta da agulha, o fio ou a pressão no tecido.
+- A ponta e o fio são rastreados por cor e contraste; isso não equivale a um
+  detector clínico de objetos.
+- O rastreamento da ponta requer uma agulha exclusiva de simulação com marca
+  colorida próxima à ponta. Nunca modifique nem reutilize material clínico.
 - Velocidade e estabilidade são medidas normalizadas pela imagem; não são
   medidas clínicas.
 - Uma única câmera não mede com precisão a profundidade nem a tensão do fio.
 - A calibração atual é local por navegador e por mão principal.
-- O acompanhamento da postura corporal e a detecção do instrumento pertencem às
-  próximas etapas.
+- O acompanhamento da postura corporal e um detector treinado da agulha e do fio
+  pertencem às próximas etapas.
 
 Para resultados consistentes, use fundo simples, iluminação uniforme, suporte
 fixo para câmera e marcações visuais no pad. Os critérios técnicos e as frases

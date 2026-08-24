@@ -24,3 +24,9 @@ MediaPipe antes de redistribuir uma versão modificada ou comercial do produto:
 As dependências e versões diretas estão registradas em `package.json`; a árvore
 resolvida está em `package-lock.json`. Cada dependência permanece sujeita à sua
 própria licença.
+
+## Firebase
+
+Autenticação e sincronização usam o SDK Web do Firebase. O vídeo permanece no
+dispositivo; somente calibração e resumos de sessão são enviados ao projeto
+Firebase configurado pelo responsável pelo aplicativo.

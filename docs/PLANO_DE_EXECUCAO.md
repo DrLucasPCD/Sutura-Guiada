@@ -19,6 +19,9 @@ navegador desktop e celular.
 
 Status: próximo.
 
+Parte técnica implementada na versão 0.2: biblioteca de cinco técnicas,
+instruções por etapa, seleção manual e classificação automática experimental.
+
 - definir o protocolo exato da passagem simples;
 - marcar pontos de entrada e saída no pad;
 - gravar sessões de teste com consentimento explícito e fora do aplicativo;
@@ -31,10 +34,10 @@ conjunto de sessões anotadas.
 
 ## Fase 3 — Instrumento e fases da sutura
 
-Status: planejado.
+Status: rastreamento por cor implementado; detector treinado permanece planejado.
 
-- adicionar marcador visual removível ao porta-agulha;
-- detectar orientação e trajetória do instrumento;
+- calibrar marca visual na agulha de treino e cor do fio;
+- detectar trajetória aproximada da ponta e região ocupada pelo fio;
 - reconhecer preparação, aproximação, passagem, tração e finalização;
 - separar métricas da mão dominante e da mão auxiliar;
 - avaliar uma segunda câmera lateral como opção.
