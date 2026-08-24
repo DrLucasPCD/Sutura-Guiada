@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.venv/
+.tts-model/
+.DS_Store
+.env
+.env.*
+!.env.example
+.netlify/
+coverage/
+*.log
+*.tsbuildinfo
