@@ -24,6 +24,7 @@ fornece orientações visuais e por voz durante o exercício.
 - painel visual de progressão com indicadores, gráfico temporal, filtro por técnica e histórico recente;
 - alternativa pelo sintetizador do navegador se um áudio não puder ser tocado;
 - interface responsiva, controles grandes e suporte a movimento reduzido;
+- ícone do app para aba do navegador, instalação PWA e atalho no iPhone/iPad;
 - cópia local da calibração para uso imediato e sincronização opcional na conta;
 - configuração pronta para publicação na Netlify.
 
