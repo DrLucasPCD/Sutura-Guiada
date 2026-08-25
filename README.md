@@ -4,12 +4,13 @@ Treinador web assistivo para prática de sutura. O aplicativo usa a câmera para
 acompanhar movimentos das mãos localmente, cria uma calibração individual e
 fornece orientações visuais e por voz durante o exercício.
 
-> Estado atual: MVP 0.2. Esta é uma ferramenta educacional em desenvolvimento,
+> Estado atual: MVP 0.3. Esta é uma ferramenta educacional em desenvolvimento,
 > não um dispositivo médico e não uma avaliação clínica.
 
 ## O que já funciona
 
 - acesso seguro à câmera, sem gravação de vídeo;
+- alternância entre câmera traseira e frontal em iPhone, iPad e aparelhos compatíveis;
 - detecção de até duas mãos com MediaPipe Hand Landmarker;
 - seleção da mão principal;
 - calibração de 10 segundos baseada no padrão motor do usuário;
@@ -20,9 +21,10 @@ fornece orientações visuais e por voz durante o exercício.
 - seleção manual ou sugestão automática do tipo de sutura;
 - rastreamento por cor da ponta da agulha de treino e do fio;
 - login Google com sincronização do perfil motor e histórico no Firestore;
+- painel visual de progressão com indicadores, gráfico temporal, filtro por técnica e histórico recente;
 - alternativa pelo sintetizador do navegador se um áudio não puder ser tocado;
 - interface responsiva, controles grandes e suporte a movimento reduzido;
-- armazenamento da calibração somente no navegador;
+- cópia local da calibração para uso imediato e sincronização opcional na conta;
 - configuração pronta para publicação na Netlify.
 
 ## Técnicas incluídas

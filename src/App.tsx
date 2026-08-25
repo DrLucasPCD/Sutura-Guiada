@@ -59,6 +59,7 @@ const FEEDBACK_COOLDOWN_MS = 5_500;
 const TECHNIQUE_DETECTION_DURATION_MS = 10_000;
 
 type CameraState = "idle" | "loading" | "ready" | "error";
+type CameraFacingMode = "user" | "environment";
 type FeedbackTone = "neutral" | "attention" | "success";
 
 type Feedback = {
@@ -115,12 +116,23 @@ function formatSessionDate(value?: string): string {
   }).format(new Date(value));
 }
 
-function Icon({ name }: { name: "camera" | "shield" | "voice" | "hand" }) {
+function Icon({
+  name,
+}: {
+  name: "camera" | "cameraSwitch" | "shield" | "voice" | "hand";
+}) {
   const paths = {
     camera: (
       <>
         <path d="M5 7h3l1.5-2h5L16 7h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z" />
         <circle cx="12" cy="13" r="3.5" />
+      </>
+    ),
+    cameraSwitch: (
+      <>
+        <path d="M7.5 8H9l1.2-1.8h3.6L15 8h1.5A1.5 1.5 0 0 1 18 9.5v5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 14.5v-5A1.5 1.5 0 0 1 7.5 8Z" />
+        <circle cx="12" cy="12" r="2.3" />
+        <path d="M7.1 3.8 4.8 5.9l2.3 2M16.9 20.2l2.3-2.1-2.3-2M5 5.9A8.5 8.5 0 0 1 18.3 5M19 18.1A8.5 8.5 0 0 1 5.7 19" />
       </>
     ),
     shield: <path d="M12 3 5 6v5c0 4.5 2.8 7.7 7 10 4.2-2.3 7-5.5 7-10V6l-7-3Zm-3 9 2 2 4-5" />,
@@ -140,11 +152,335 @@ function Icon({ name }: { name: "camera" | "shield" | "voice" | "hand" }) {
   );
 }
 
+function clampPercent(value: number): number {
+  return Math.min(100, Math.max(0, Math.round(value)));
+}
+
+function formatTrainingDuration(totalSeconds: number): string {
+  const minutes = Math.round(totalSeconds / 60);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = totalSeconds / 3600;
+  return `${hours.toFixed(hours >= 10 ? 0 : 1).replace(".", ",")} h`;
+}
+
+export function ProgressDashboard({ sessions }: { sessions: SessionSummary[] }) {
+  const [techniqueFilter, setTechniqueFilter] = useState<
+    "all" | SutureTechniqueId
+  >("all");
+
+  const availableTechniques = useMemo(
+    () =>
+      Array.from(new Set(sessions.map((session) => session.techniqueId))).sort(
+        (left, right) =>
+          (TECHNIQUE_BY_ID[left]?.shortName ?? left).localeCompare(
+            TECHNIQUE_BY_ID[right]?.shortName ?? right,
+            "pt-BR",
+          ),
+      ),
+    [sessions],
+  );
+
+  const filteredSessions = useMemo(
+    () =>
+      techniqueFilter === "all"
+        ? sessions
+        : sessions.filter(
+            (session) => session.techniqueId === techniqueFilter,
+          ),
+    [sessions, techniqueFilter],
+  );
+
+  const dashboard = useMemo(() => {
+    const count = filteredSessions.length;
+    const totalSeconds = filteredSessions.reduce(
+      (total, session) => total + session.durationSeconds,
+      0,
+    );
+    const averageSteadiness = count
+      ? Math.round(
+          filteredSessions.reduce(
+            (total, session) => total + session.averageSteadiness,
+            0,
+          ) / count,
+        )
+      : 0;
+    const averageVisibility = count
+      ? Math.round(
+          filteredSessions.reduce(
+            (total, session) => total + session.handVisibility,
+            0,
+          ) / count,
+        )
+      : 0;
+    const recent = filteredSessions.slice(0, 3);
+    const previous = filteredSessions.slice(3, 6);
+    const recentAverage = recent.length
+      ? recent.reduce(
+          (total, session) => total + session.averageSteadiness,
+          0,
+        ) / recent.length
+      : 0;
+    const previousAverage = previous.length
+      ? previous.reduce(
+          (total, session) => total + session.averageSteadiness,
+          0,
+        ) / previous.length
+      : null;
+
+    return {
+      count,
+      totalSeconds,
+      averageSteadiness,
+      averageVisibility,
+      variation:
+        previousAverage === null
+          ? null
+          : Math.round(recentAverage - previousAverage),
+      chronological: [...filteredSessions].reverse(),
+    };
+  }, [filteredSessions]);
+
+  const techniqueMix = useMemo(() => {
+    const counts = new Map<SutureTechniqueId, number>();
+    sessions.forEach((session) =>
+      counts.set(session.techniqueId, (counts.get(session.techniqueId) ?? 0) + 1),
+    );
+    return [...counts.entries()]
+      .map(([techniqueId, count]) => ({ techniqueId, count }))
+      .sort((left, right) => right.count - left.count);
+  }, [sessions]);
+
+  const linePoints = useMemo(() => {
+    const width = 548;
+    const startX = 48;
+    const startY = 18;
+    const height = 148;
+    const denominator = Math.max(1, dashboard.chronological.length - 1);
+    const pointFor = (value: number, index: number) =>
+      `${startX + (index / denominator) * width},${startY + ((100 - clampPercent(value)) / 100) * height}`;
+    return {
+      steadiness: dashboard.chronological
+        .map((session, index) => pointFor(session.averageSteadiness, index))
+        .join(" "),
+      visibility: dashboard.chronological
+        .map((session, index) => pointFor(session.handVisibility, index))
+        .join(" "),
+    };
+  }, [dashboard.chronological]);
+
+  return (
+    <>
+      <div className="dashboard-toolbar">
+        <div>
+          <strong>Visão geral do treino</strong>
+          <span>Fonte: Firebase · últimas {sessions.length} sessões sincronizadas</span>
+        </div>
+        <label>
+          <span>Filtrar técnica</span>
+          <select
+            value={techniqueFilter}
+            onChange={(event) =>
+              setTechniqueFilter(event.target.value as "all" | SutureTechniqueId)
+            }
+          >
+            <option value="all">Todas as técnicas</option>
+            {availableTechniques.map((techniqueId) => (
+              <option key={techniqueId} value={techniqueId}>
+                {TECHNIQUE_BY_ID[techniqueId]?.name ?? techniqueId}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <div className="dashboard-kpis">
+        <article>
+          <span>Sessões</span>
+          <strong>{dashboard.count}</strong>
+          <small>No recorte selecionado</small>
+        </article>
+        <article>
+          <span>Tempo treinado</span>
+          <strong>{formatTrainingDuration(dashboard.totalSeconds)}</strong>
+          <small>Soma das sessões</small>
+        </article>
+        <article>
+          <span>Estabilidade média</span>
+          <strong>{dashboard.averageSteadiness}%</strong>
+          <small>Média dos treinos salvos</small>
+        </article>
+        <article>
+          <span>Mão visível</span>
+          <strong>{dashboard.averageVisibility}%</strong>
+          <small>Cobertura média da câmera</small>
+        </article>
+        <article className="variation-kpi">
+          <span>Variação recente</span>
+          <strong>
+            {dashboard.variation === null
+              ? "—"
+              : `${dashboard.variation > 0 ? "+" : ""}${dashboard.variation} p.p.`}
+          </strong>
+          <small>Últimas 3 versus 3 anteriores</small>
+        </article>
+      </div>
+
+      <div className="dashboard-visuals">
+        <article className="trend-card">
+          <div className="dashboard-card-heading">
+            <div>
+              <strong>Evolução por sessão</strong>
+              <span>Percentuais de estabilidade e visibilidade da mão</span>
+            </div>
+            <div className="chart-legend" aria-label="Legenda">
+              <span><i className="legend-steady" /> Estabilidade</span>
+              <span><i className="legend-visible" /> Visibilidade</span>
+            </div>
+          </div>
+
+          {dashboard.chronological.length >= 8 ? (
+            <svg
+              className="progress-line-chart"
+              viewBox="0 0 620 205"
+              role="img"
+              aria-labelledby="progress-chart-title progress-chart-description"
+            >
+              <title id="progress-chart-title">Evolução por sessão</title>
+              <desc id="progress-chart-description">
+                Linhas de estabilidade e visibilidade da mão em ordem cronológica.
+              </desc>
+              {[0, 25, 50, 75, 100].map((tick) => {
+                const y = 18 + ((100 - tick) / 100) * 148;
+                return (
+                  <g key={tick}>
+                    <line x1="48" x2="596" y1={y} y2={y} />
+                    <text x="38" y={y + 4}>{tick}</text>
+                  </g>
+                );
+              })}
+              <polyline className="visibility-line" points={linePoints.visibility} />
+              <polyline className="steadiness-line" points={linePoints.steadiness} />
+              {dashboard.chronological.map((session, index) => {
+                const x =
+                  48 +
+                  (index / Math.max(1, dashboard.chronological.length - 1)) * 548;
+                const steadyY =
+                  18 + ((100 - clampPercent(session.averageSteadiness)) / 100) * 148;
+                const visibleY =
+                  18 + ((100 - clampPercent(session.handVisibility)) / 100) * 148;
+                return (
+                  <g key={session.id ?? `${session.createdAt}-${index}`}>
+                    <circle className="visibility-point" cx={x} cy={visibleY} r="3" />
+                    <circle className="steadiness-point" cx={x} cy={steadyY} r="3.3" />
+                  </g>
+                );
+              })}
+              <text className="date-label" x="48" y="195">
+                {formatSessionDate(dashboard.chronological[0]?.createdAt)}
+              </text>
+              <text className="date-label end" x="596" y="195">
+                {formatSessionDate(
+                  dashboard.chronological[dashboard.chronological.length - 1]?.createdAt,
+                )}
+              </text>
+            </svg>
+          ) : dashboard.chronological.length >= 2 ? (
+            <div
+              className="session-bar-chart"
+              role="img"
+              aria-label="Comparação de estabilidade e visibilidade por sessão"
+            >
+              {dashboard.chronological.map((session, index) => (
+                <div className="session-bar-group" key={session.id ?? index}>
+                  <div>
+                    <i
+                      className="visibility-bar"
+                      style={{ height: `${clampPercent(session.handVisibility)}%` }}
+                    />
+                    <i
+                      className="steadiness-bar"
+                      style={{ height: `${clampPercent(session.averageSteadiness)}%` }}
+                    />
+                  </div>
+                  <span>{index + 1}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="chart-empty-state">
+              <strong>Mais uma sessão completa o primeiro comparativo</strong>
+              <span>O gráfico evita sugerir uma tendência com apenas um registro.</span>
+            </div>
+          )}
+        </article>
+
+        <article className="technique-mix-card">
+          <div className="dashboard-card-heading">
+            <div>
+              <strong>Treinos por técnica</strong>
+              <span>Distribuição das sessões sincronizadas</span>
+            </div>
+          </div>
+          <div className="technique-mix-list">
+            {techniqueMix.map(({ techniqueId, count }) => (
+              <div key={techniqueId}>
+                <div>
+                  <span>{TECHNIQUE_BY_ID[techniqueId]?.shortName ?? techniqueId}</span>
+                  <strong>{count}</strong>
+                </div>
+                <i>
+                  <b style={{ width: `${(count / sessions.length) * 100}%` }} />
+                </i>
+              </div>
+            ))}
+          </div>
+        </article>
+      </div>
+
+      <div className="recent-history-heading">
+        <strong>Sessões recentes</strong>
+        <span>Valores exatos para consulta</span>
+      </div>
+      <div className="history-list">
+        {filteredSessions.slice(0, 6).map((session) => (
+          <article key={session.id ?? `${session.createdAt}-${session.techniqueId}`}>
+            <div>
+              <strong>
+                {TECHNIQUE_BY_ID[session.techniqueId]?.shortName ?? session.techniqueId}
+              </strong>
+              <span>{formatSessionDate(session.createdAt)}</span>
+            </div>
+            <dl>
+              <div>
+                <dt>Estabilidade</dt>
+                <dd>{session.averageSteadiness}%</dd>
+              </div>
+              <div>
+                <dt>Visibilidade</dt>
+                <dd>{session.handVisibility}%</dd>
+              </div>
+              <div>
+                <dt>Tempo</dt>
+                <dd>{formatTime(session.durationSeconds)}</dd>
+              </div>
+              <div>
+                <dt>Fonte</dt>
+                <dd>{session.trajectorySource === "needle" ? "Ponta" : "Mão"}</dd>
+              </div>
+            </dl>
+          </article>
+        ))}
+      </div>
+    </>
+  );
+}
+
 export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const trackingCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const cameraFacingRef = useRef<CameraFacingMode>("environment");
   const detectorRef = useRef<HandLandmarker | null>(null);
   const animationFrameRef = useRef<number | null>(null);
   const previousWristRef = useRef<{ point: Point3D; time: number } | null>(null);
@@ -191,6 +527,9 @@ export default function App() {
   });
 
   const [cameraState, setCameraState] = useState<CameraState>("idle");
+  const [cameraFacing, setCameraFacing] =
+    useState<CameraFacingMode>("environment");
+  const [isSwitchingCamera, setIsSwitchingCamera] = useState(false);
   const [cameraError, setCameraError] = useState("");
   const [isSessionRunning, setIsSessionRunning] = useState(false);
   const [isCalibrating, setIsCalibrating] = useState(false);
@@ -629,7 +968,9 @@ export default function App() {
   ) => {
     if (!trackingTarget || !trackingCanvasRef.current) return;
     const rect = event.currentTarget.getBoundingClientRect();
-    const normalizedX = 1 - (event.clientX - rect.left) / rect.width;
+    const displayedX = (event.clientX - rect.left) / rect.width;
+    const normalizedX =
+      cameraFacingRef.current === "user" ? 1 - displayedX : displayedX;
     const normalizedY = (event.clientY - rect.top) / rect.height;
     const processingContext = trackingCanvasRef.current.getContext("2d", {
       willReadFrequently: true,
@@ -893,6 +1234,45 @@ export default function App() {
       });
   }, []);
 
+  const requestCameraStream = useCallback(
+    async (facingMode: CameraFacingMode, exact = false) =>
+      navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          facingMode: exact ? { exact: facingMode } : { ideal: facingMode },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+      }),
+    [],
+  );
+
+  const attachCameraStream = useCallback(
+    async (stream: MediaStream, requestedFacing: CameraFacingMode) => {
+      const video = videoRef.current;
+      if (!video) {
+        stream.getTracks().forEach((track) => track.stop());
+        throw new Error("A área de vídeo não está disponível.");
+      }
+
+      streamRef.current = stream;
+      video.srcObject = stream;
+      await video.play();
+
+      const reportedFacing = stream.getVideoTracks()[0]?.getSettings().facingMode;
+      const activeFacing: CameraFacingMode =
+        reportedFacing === "user" || reportedFacing === "environment"
+          ? reportedFacing
+          : requestedFacing;
+      cameraFacingRef.current = activeFacing;
+      setCameraFacing(activeFacing);
+      previousWristRef.current = null;
+      previousNeedleRef.current = null;
+      return activeFacing;
+    },
+    [],
+  );
+
   const startCamera = useCallback(async () => {
     setCameraState("loading");
     setCameraError("");
@@ -902,18 +1282,8 @@ export default function App() {
         throw new Error("Este navegador não oferece acesso seguro à câmera.");
       }
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: {
-          facingMode: { ideal: "environment" },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
-      });
-      streamRef.current = stream;
-      if (!videoRef.current) return;
-      videoRef.current.srcObject = stream;
-      await videoRef.current.play();
+      const stream = await requestCameraStream("environment");
+      await attachCameraStream(stream, "environment");
 
       const vision = await FilesetResolver.forVisionTasks(WASM_PATH);
       const commonOptions = {
@@ -947,12 +1317,107 @@ export default function App() {
       });
       runDetectionLoop();
     } catch (error) {
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
       const message =
         error instanceof Error ? error.message : "Não foi possível abrir a câmera.";
       setCameraError(message);
       setCameraState("error");
     }
-  }, [runDetectionLoop]);
+  }, [attachCameraStream, requestCameraStream, runDetectionLoop]);
+
+  const switchCamera = useCallback(async () => {
+    if (
+      cameraState !== "ready" ||
+      isSwitchingCamera ||
+      isSessionRunning ||
+      isCalibrating ||
+      trackingTarget
+    ) {
+      return;
+    }
+
+    const previousFacing = cameraFacingRef.current;
+    const nextFacing: CameraFacingMode =
+      previousFacing === "environment" ? "user" : "environment";
+    setIsSwitchingCamera(true);
+    setCameraError("");
+    setHandVisible(false);
+    setDetectedHand("—");
+    const overlayContext = canvasRef.current?.getContext("2d");
+    if (overlayContext && canvasRef.current) {
+      overlayContext.clearRect(
+        0,
+        0,
+        canvasRef.current.width,
+        canvasRef.current.height,
+      );
+    }
+
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+
+    try {
+      let stream: MediaStream;
+      try {
+        stream = await requestCameraStream(nextFacing, true);
+      } catch {
+        stream = await requestCameraStream(nextFacing);
+      }
+      const activeFacing = await attachCameraStream(stream, nextFacing);
+
+      if (activeFacing === previousFacing) {
+        setFeedback({
+          code: "camera_switch_unavailable",
+          text: "A outra câmera não está disponível neste aparelho. Mantive a câmera atual.",
+          tone: "attention",
+        });
+        return;
+      }
+
+      colorTargetsRef.current = { needle: null, thread: null };
+      needleTrackRef.current = null;
+      threadTrackRef.current = null;
+      setNeedleColor(null);
+      setThreadColor(null);
+      setNeedleTrack(null);
+      setThreadTrack(null);
+      setFeedback({
+        code: "camera_switched",
+        text: `Câmera ${activeFacing === "environment" ? "traseira" : "frontal"} ativada. Recalibre as cores da ponta e do fio para esta câmera.`,
+        tone: "success",
+      });
+    } catch (switchError) {
+      console.warn("Não foi possível trocar de câmera", switchError);
+      const failedStream = streamRef.current as MediaStream | null;
+      failedStream?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+      try {
+        const restoredStream = await requestCameraStream(previousFacing);
+        await attachCameraStream(restoredStream, previousFacing);
+        setFeedback({
+          code: "camera_switch_unavailable",
+          text: "A outra câmera não está disponível. Mantive a câmera anterior ativa.",
+          tone: "attention",
+        });
+      } catch (restoreError) {
+        console.error("Não foi possível restaurar a câmera", restoreError);
+        setCameraError("Não foi possível reabrir a câmera. Ative-a novamente.");
+        setCameraState("error");
+      }
+    } finally {
+      setIsSwitchingCamera(false);
+    }
+  }, [
+    attachCameraStream,
+    cameraState,
+    isCalibrating,
+    isSessionRunning,
+    isSwitchingCamera,
+    requestCameraStream,
+    trackingTarget,
+  ]);
 
   const stopCamera = useCallback(() => {
     if (sessionRunningRef.current) persistCurrentSession();
@@ -973,6 +1438,7 @@ export default function App() {
     setNeedleTrack(null);
     setThreadTrack(null);
     setTrackingTarget(null);
+    setIsSwitchingCamera(false);
     setCameraState("idle");
     setHandVisible(false);
     setIsSessionRunning(false);
@@ -1389,7 +1855,9 @@ export default function App() {
               </span>
             </div>
 
-            <div className="video-stage">
+            <div
+              className={`video-stage ${cameraFacing === "user" ? "is-user-facing" : "is-environment-facing"}`}
+            >
               <video ref={videoRef} muted playsInline aria-label="Imagem da câmera" />
               <canvas
                 ref={canvasRef}
@@ -1438,6 +1906,34 @@ export default function App() {
                 <div className="guide-frame" aria-hidden="true">
                   <span>Área recomendada</span>
                 </div>
+              )}
+              {cameraState === "ready" && (
+                <button
+                  type="button"
+                  className="camera-switch-button"
+                  onClick={() => void switchCamera()}
+                  disabled={
+                    isSwitchingCamera ||
+                    isSessionRunning ||
+                    isCalibrating ||
+                    Boolean(trackingTarget)
+                  }
+                  aria-label={`Trocar para câmera ${cameraFacing === "environment" ? "frontal" : "traseira"}`}
+                  title={
+                    isSessionRunning || isCalibrating
+                      ? "Pause o treino ou a calibração para trocar de câmera"
+                      : undefined
+                  }
+                >
+                  <Icon name="cameraSwitch" />
+                  <span>
+                    {isSwitchingCamera
+                      ? "Trocando…"
+                      : cameraFacing === "environment"
+                        ? "Frontal"
+                        : "Traseira"}
+                  </span>
+                </button>
               )}
               {trackingTarget && (
                 <div className="tracking-calibration-overlay" role="status">
@@ -1748,36 +2244,7 @@ export default function App() {
           </div>
           {currentUser ? (
             sessionHistory.length > 0 ? (
-              <div className="history-list">
-                {sessionHistory.slice(0, 6).map((session) => (
-                  <article key={session.id ?? `${session.createdAt}-${session.techniqueId}`}>
-                    <div>
-                      <strong>
-                        {TECHNIQUE_BY_ID[session.techniqueId]?.shortName ?? session.techniqueId}
-                      </strong>
-                      <span>{formatSessionDate(session.createdAt)}</span>
-                    </div>
-                    <dl>
-                      <div>
-                        <dt>Estabilidade</dt>
-                        <dd>{session.averageSteadiness}%</dd>
-                      </div>
-                      <div>
-                        <dt>Visibilidade</dt>
-                        <dd>{session.handVisibility}%</dd>
-                      </div>
-                      <div>
-                        <dt>Tempo</dt>
-                        <dd>{formatTime(session.durationSeconds)}</dd>
-                      </div>
-                      <div>
-                        <dt>Fonte</dt>
-                        <dd>{session.trajectorySource === "needle" ? "Ponta" : "Mão"}</dd>
-                      </div>
-                    </dl>
-                  </article>
-                ))}
-              </div>
+              <ProgressDashboard sessions={sessionHistory} />
             ) : (
               <div className="empty-history">
                 <strong>Nenhuma sessão salva ainda</strong>
@@ -1808,7 +2275,7 @@ export default function App() {
       </main>
 
       <footer>
-        <span>Sutura Guiada · MVP 0.2</span>
+        <span>Sutura Guiada · MVP 0.3</span>
         <span>Privacidade por padrão</span>
       </footer>
     </div>
