@@ -45,15 +45,20 @@ export type AuthUser = User;
 export type SessionSummary = {
   calibrationId?: string;
   measurementVersion?: number;
+  completionTrackingVersion?: number;
   id?: string;
   techniqueId: SutureTechniqueId;
   durationSeconds: number;
-  averageSteadiness: number;
-  handVisibility: number;
-  averageSpeed: number;
+  averageSteadiness: number | null;
+  handVisibility: number | null;
+  averageSpeed: number | null;
   feedbackCount: number;
   trajectorySource: "needle" | "hand";
   detectionConfidence: number | null;
+  completedPointCount?: number;
+  confirmedPointTimesSeconds?: number[];
+  completedPassageCount?: number;
+  confirmedPassageTimesSeconds?: number[];
   createdAt?: string;
 };
 
@@ -138,17 +143,44 @@ function mapSession(id: string, data: DocumentData): SessionSummary | null {
     id,
     ...(typeof data.calibrationId === "string" ? { calibrationId: data.calibrationId } : {}),
     ...(typeof data.measurementVersion === "number" ? { measurementVersion: data.measurementVersion } : {}),
+    ...(typeof data.completionTrackingVersion === "number"
+      ? { completionTrackingVersion: data.completionTrackingVersion }
+      : {}),
     techniqueId: data.techniqueId as SutureTechniqueId,
     durationSeconds: data.durationSeconds,
-    averageSteadiness: Number(data.averageSteadiness) || 0,
-    handVisibility: Number(data.handVisibility) || 0,
-    averageSpeed: Number(data.averageSpeed) || 0,
+    averageSteadiness:
+      typeof data.averageSteadiness === "number" ? data.averageSteadiness : null,
+    handVisibility:
+      typeof data.handVisibility === "number" ? data.handVisibility : null,
+    averageSpeed: typeof data.averageSpeed === "number" ? data.averageSpeed : null,
     feedbackCount: Number(data.feedbackCount) || 0,
     trajectorySource: data.trajectorySource === "needle" ? "needle" : "hand",
     detectionConfidence:
       typeof data.detectionConfidence === "number"
         ? data.detectionConfidence
         : null,
+    ...(typeof data.completedPointCount === "number"
+      ? { completedPointCount: Math.max(0, Math.floor(data.completedPointCount)) }
+      : {}),
+    ...(Array.isArray(data.confirmedPointTimesSeconds)
+      ? {
+          confirmedPointTimesSeconds: data.confirmedPointTimesSeconds.filter(
+            (value: unknown): value is number =>
+              typeof value === "number" && Number.isFinite(value) && value >= 0,
+          ),
+        }
+      : {}),
+    ...(typeof data.completedPassageCount === "number"
+      ? { completedPassageCount: Math.max(0, Math.floor(data.completedPassageCount)) }
+      : {}),
+    ...(Array.isArray(data.confirmedPassageTimesSeconds)
+      ? {
+          confirmedPassageTimesSeconds: data.confirmedPassageTimesSeconds.filter(
+            (value: unknown): value is number =>
+              typeof value === "number" && Number.isFinite(value) && value >= 0,
+          ),
+        }
+      : {}),
     createdAt: data.createdAt?.toDate?.().toISOString?.(),
   };
 }

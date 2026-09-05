@@ -42,6 +42,15 @@ import {
   type TrajectorySample,
 } from "./lib/sutureTechniques";
 import {
+  createCompletionTracker,
+  canRecordCompletion,
+  resetCompletionTracker,
+  resolveCompletionSuggestion,
+  updateCompletionTracker,
+  type CompletionSuggestion,
+  type CompletionSuggestionKind,
+} from "./lib/pointCompletion";
+import {
   loadMovementProfile,
   loadSessionHistory,
   observeAuth,
@@ -81,12 +90,22 @@ type SessionStats = {
   feedbackCount: number;
 };
 
+type PointProgress = {
+  pointTimesSeconds: number[];
+  passageTimesSeconds: number[];
+};
+
 const EMPTY_STATS: SessionStats = {
   elapsedSeconds: 0,
   visibility: 0,
   steadiness: 0,
   speed: 0,
   feedbackCount: 0,
+};
+
+const EMPTY_POINT_PROGRESS: PointProgress = {
+  pointTimesSeconds: [],
+  passageTimesSeconds: [],
 };
 
 function loadCalibration(): CalibrationProfile | null {
@@ -191,6 +210,21 @@ function formatTrainingDuration(totalSeconds: number): string {
   return `${hours.toFixed(hours >= 10 ? 0 : 1).replace(".", ",")} h`;
 }
 
+function formatOptionalPercent(value: number | null): string {
+  return value === null ? "—" : `${value}%`;
+}
+
+function averageConfirmedTime(times?: number[]): number | null {
+  if (!times?.length) return null;
+  let previous = 0;
+  const intervals = times.map((time) => {
+    const interval = Math.max(0, time - previous);
+    previous = time;
+    return interval;
+  });
+  return intervals.reduce((total, value) => total + value, 0) / intervals.length;
+}
+
 export function ProgressDashboard({ sessions }: { sessions: SessionSummary[] }) {
   const [techniqueFilter, setTechniqueFilter] = useState<
     "all" | SutureTechniqueId
@@ -221,37 +255,43 @@ export function ProgressDashboard({ sessions }: { sessions: SessionSummary[] }) 
 
   const dashboard = useMemo(() => {
     const count = filteredSessions.length;
+    const steadinessSessions = filteredSessions.filter(
+      (session) => session.averageSteadiness !== null,
+    );
+    const visibilitySessions = filteredSessions.filter(
+      (session) => session.handVisibility !== null,
+    );
     const totalSeconds = filteredSessions.reduce(
       (total, session) => total + session.durationSeconds,
       0,
     );
-    const averageSteadiness = count
+    const averageSteadiness = steadinessSessions.length
       ? Math.round(
-          filteredSessions.reduce(
-            (total, session) => total + session.averageSteadiness,
+          steadinessSessions.reduce(
+            (total, session) => total + (session.averageSteadiness ?? 0),
             0,
-          ) / count,
+          ) / steadinessSessions.length,
         )
-      : 0;
-    const averageVisibility = count
+      : null;
+    const averageVisibility = visibilitySessions.length
       ? Math.round(
-          filteredSessions.reduce(
-            (total, session) => total + session.handVisibility,
+          visibilitySessions.reduce(
+            (total, session) => total + (session.handVisibility ?? 0),
             0,
-          ) / count,
+          ) / visibilitySessions.length,
         )
-      : 0;
-    const recent = filteredSessions.slice(0, 3);
-    const previous = filteredSessions.slice(3, 6);
+      : null;
+    const recent = steadinessSessions.slice(0, 3);
+    const previous = steadinessSessions.slice(3, 6);
     const recentAverage = recent.length
       ? recent.reduce(
-          (total, session) => total + session.averageSteadiness,
+          (total, session) => total + (session.averageSteadiness ?? 0),
           0,
         ) / recent.length
       : 0;
     const previousAverage = previous.length
       ? previous.reduce(
-          (total, session) => total + session.averageSteadiness,
+          (total, session) => total + (session.averageSteadiness ?? 0),
           0,
         ) / previous.length
       : null;
@@ -262,10 +302,16 @@ export function ProgressDashboard({ sessions }: { sessions: SessionSummary[] }) 
       averageSteadiness,
       averageVisibility,
       variation:
-        previous.length < 3 || recent.length < 3 || previousAverage === null || techniqueFilter === "all" || new Set(filteredSessions.slice(0, 6).map((session) => `${session.trajectorySource}:${session.calibrationId ?? "legacy"}:${session.measurementVersion ?? 1}`)).size > 1
+        previous.length < 3 || recent.length < 3 || previousAverage === null || techniqueFilter === "all" || new Set(steadinessSessions.slice(0, 6).map((session) => `${session.trajectorySource}:${session.calibrationId ?? "legacy"}:${session.measurementVersion ?? 1}`)).size > 1
           ? null
           : Math.round(recentAverage - previousAverage),
       chronological: [...filteredSessions].reverse(),
+      chartSessions: [...filteredSessions]
+        .reverse()
+        .filter(
+          (session) =>
+            session.averageSteadiness !== null && session.handVisibility !== null,
+        ),
     };
   }, [filteredSessions, techniqueFilter]);
 
@@ -284,18 +330,18 @@ export function ProgressDashboard({ sessions }: { sessions: SessionSummary[] }) 
     const startX = 48;
     const startY = 18;
     const height = 148;
-    const denominator = Math.max(1, dashboard.chronological.length - 1);
+    const denominator = Math.max(1, dashboard.chartSessions.length - 1);
     const pointFor = (value: number, index: number) =>
       `${startX + (index / denominator) * width},${startY + ((100 - clampPercent(value)) / 100) * height}`;
     return {
-      steadiness: dashboard.chronological
-        .map((session, index) => pointFor(session.averageSteadiness, index))
+      steadiness: dashboard.chartSessions
+        .map((session, index) => pointFor(session.averageSteadiness ?? 0, index))
         .join(" "),
-      visibility: dashboard.chronological
-        .map((session, index) => pointFor(session.handVisibility, index))
+      visibility: dashboard.chartSessions
+        .map((session, index) => pointFor(session.handVisibility ?? 0, index))
         .join(" "),
     };
-  }, [dashboard.chronological]);
+  }, [dashboard.chartSessions]);
 
   return (
     <>
@@ -346,13 +392,13 @@ export function ProgressDashboard({ sessions }: { sessions: SessionSummary[] }) 
         </article>
         <article>
           <span>Estabilidade média</span>
-          <strong>{dashboard.averageSteadiness}%</strong>
-          <small>Média dos treinos salvos</small>
+          <strong>{formatOptionalPercent(dashboard.averageSteadiness)}</strong>
+          <small>Média das sessões com amostras suficientes</small>
         </article>
         <article>
           <span>Mão visível</span>
-          <strong>{dashboard.averageVisibility}%</strong>
-          <small>Cobertura média da câmera</small>
+          <strong>{formatOptionalPercent(dashboard.averageVisibility)}</strong>
+          <small>Cobertura das sessões com amostras suficientes</small>
         </article>
         <article className="variation-kpi">
           <span>Variação recente</span>
@@ -378,7 +424,7 @@ export function ProgressDashboard({ sessions }: { sessions: SessionSummary[] }) 
             </div>
           </div>
 
-          {dashboard.chronological.length >= 8 ? (
+          {dashboard.chartSessions.length >= 8 ? (
             <svg
               className="progress-line-chart"
               viewBox="0 0 620 205"
@@ -400,14 +446,14 @@ export function ProgressDashboard({ sessions }: { sessions: SessionSummary[] }) 
               })}
               <polyline className="visibility-line" points={linePoints.visibility} />
               <polyline className="steadiness-line" points={linePoints.steadiness} />
-              {dashboard.chronological.map((session, index) => {
+              {dashboard.chartSessions.map((session, index) => {
                 const x =
                   48 +
-                  (index / Math.max(1, dashboard.chronological.length - 1)) * 548;
+                  (index / Math.max(1, dashboard.chartSessions.length - 1)) * 548;
                 const steadyY =
-                  18 + ((100 - clampPercent(session.averageSteadiness)) / 100) * 148;
+                  18 + ((100 - clampPercent(session.averageSteadiness ?? 0)) / 100) * 148;
                 const visibleY =
-                  18 + ((100 - clampPercent(session.handVisibility)) / 100) * 148;
+                  18 + ((100 - clampPercent(session.handVisibility ?? 0)) / 100) * 148;
                 return (
                   <g key={session.id ?? `${session.createdAt}-${index}`}>
                     <circle className="visibility-point" cx={x} cy={visibleY} r="3" />
@@ -416,30 +462,30 @@ export function ProgressDashboard({ sessions }: { sessions: SessionSummary[] }) 
                 );
               })}
               <text className="date-label" x="48" y="195">
-                {formatSessionDate(dashboard.chronological[0]?.createdAt)}
+                {formatSessionDate(dashboard.chartSessions[0]?.createdAt)}
               </text>
               <text className="date-label end" x="596" y="195">
                 {formatSessionDate(
-                  dashboard.chronological[dashboard.chronological.length - 1]?.createdAt,
+                  dashboard.chartSessions[dashboard.chartSessions.length - 1]?.createdAt,
                 )}
               </text>
             </svg>
-          ) : dashboard.chronological.length >= 2 ? (
+          ) : dashboard.chartSessions.length >= 2 ? (
             <div
               className="session-bar-chart"
               role="img"
               aria-label="Comparação de estabilidade e visibilidade por sessão"
             >
-              {dashboard.chronological.map((session, index) => (
+              {dashboard.chartSessions.map((session, index) => (
                 <div className="session-bar-group" key={session.id ?? index}>
                   <div>
                     <i
                       className="visibility-bar"
-                      style={{ height: `${clampPercent(session.handVisibility)}%` }}
+                      style={{ height: `${clampPercent(session.handVisibility ?? 0)}%` }}
                     />
                     <i
                       className="steadiness-bar"
-                      style={{ height: `${clampPercent(session.averageSteadiness)}%` }}
+                      style={{ height: `${clampPercent(session.averageSteadiness ?? 0)}%` }}
                     />
                   </div>
                   <span>{index + 1}</span>
@@ -493,11 +539,11 @@ export function ProgressDashboard({ sessions }: { sessions: SessionSummary[] }) 
             <dl>
               <div>
                 <dt>Estabilidade</dt>
-                <dd>{session.averageSteadiness}%</dd>
+                <dd>{formatOptionalPercent(session.averageSteadiness)}</dd>
               </div>
               <div>
                 <dt>Visibilidade</dt>
-                <dd>{session.handVisibility}%</dd>
+                <dd>{formatOptionalPercent(session.handVisibility)}</dd>
               </div>
               <div>
                 <dt>Tempo</dt>
@@ -507,7 +553,28 @@ export function ProgressDashboard({ sessions }: { sessions: SessionSummary[] }) 
                 <dt>Fonte</dt>
                 <dd>{session.trajectorySource === "needle" ? "Ponta" : "Mão"}</dd>
               </div>
+              <div>
+                <dt>Pontos confirmados</dt>
+                <dd>{session.completedPointCount ?? "—"}</dd>
+              </div>
+              <div>
+                <dt>Passagens confirmadas</dt>
+                <dd>{session.completedPassageCount ?? "—"}</dd>
+              </div>
+              <div>
+                <dt>Intervalo médio até confirmar ponto</dt>
+                <dd>
+                  {averageConfirmedTime(session.confirmedPointTimesSeconds) === null
+                    ? "—"
+                    : formatTime(
+                        averageConfirmedTime(session.confirmedPointTimesSeconds) ?? 0,
+                      )}
+                </dd>
+              </div>
             </dl>
+            {session.completionTrackingVersion === undefined && (
+              <small>Contagem não registrada nesta sessão antiga.</small>
+            )}
           </article>
         ))}
       </div>
@@ -553,9 +620,14 @@ export default function App() {
   const techniqueTrajectoryRef = useRef<TrajectorySample[]>([]);
   const trajectorySourceRef = useRef<"needle" | "hand">("hand");
   const techniqueModeRef = useRef<TechniqueMode>("manual");
+  const techniqueStepIndexRef = useRef(0);
   const selectedTechniqueRef = useRef<SutureTechniqueId | null>(
     "simple-interrupted",
   );
+  const completionTrackerRef = useRef(createCompletionTracker());
+  const completionSuggestionRef = useRef<CompletionSuggestion | null>(null);
+  const pointProgressRef = useRef<PointProgress>(EMPTY_POINT_PROGRESS);
+  const lastCompletionActionRef = useRef(-Infinity);
   const identificationCompletedRef = useRef(false);
   const predictionRef = useRef<TechniquePrediction | null>(null);
   const lastTechniqueCueAtRef = useRef(0);
@@ -599,6 +671,11 @@ export default function App() {
   const [selectedTechniqueId, setSelectedTechniqueId] =
     useState<SutureTechniqueId | null>("simple-interrupted");
   const [techniqueStepIndex, setTechniqueStepIndex] = useState(0);
+  const [completionSuggestion, setCompletionSuggestion] =
+    useState<CompletionSuggestion | null>(null);
+  const [pointProgress, setPointProgress] = useState<PointProgress>(
+    EMPTY_POINT_PROGRESS,
+  );
   const [prediction, setPrediction] =
     useState<TechniquePrediction | null>(null);
   const [isIdentifyingTechnique, setIsIdentifyingTechnique] = useState(false);
@@ -652,6 +729,10 @@ export default function App() {
   useEffect(() => {
     techniqueModeRef.current = techniqueMode;
   }, [techniqueMode]);
+
+  useEffect(() => {
+    techniqueStepIndexRef.current = techniqueStepIndex;
+  }, [techniqueStepIndex]);
 
   useEffect(() => {
     selectedTechniqueRef.current = selectedTechniqueId;
@@ -812,6 +893,62 @@ export default function App() {
     deliverFeedback("calibration_complete", "success", true);
   }, [deliverFeedback]);
 
+  const resetCompletionCandidate = useCallback((clearProgress = false) => {
+    completionTrackerRef.current = resetCompletionTracker(
+      completionTrackerRef.current,
+    );
+    completionSuggestionRef.current = null;
+    setCompletionSuggestion(null);
+    if (clearProgress) {
+      lastCompletionActionRef.current = -Infinity;
+      pointProgressRef.current = EMPTY_POINT_PROGRESS;
+      setPointProgress(EMPTY_POINT_PROGRESS);
+    }
+  }, []);
+
+  const observeCompletionSignals = useCallback(
+    (
+      point: Point3D | null,
+      speed: number,
+      timestamp: number,
+      primarySignalVisible: boolean,
+    ) => {
+      const techniqueId = selectedTechniqueRef.current;
+      const calibration = profileRef.current;
+      if (!sessionRunningRef.current || !techniqueId || !calibration) return;
+
+      const update = updateCompletionTracker(
+        completionTrackerRef.current,
+        {
+          timestamp,
+          techniqueId,
+          stepIndex: techniqueStepIndexRef.current,
+          point,
+          speed,
+          primarySignalVisible,
+          needleConfigured: colorTargetsRef.current.needle !== null,
+          needleVisible: needleTrackRef.current !== null,
+          threadConfigured: colorTargetsRef.current.thread !== null,
+          threadVisible: threadTrackRef.current !== null,
+        },
+        calibration,
+      );
+      completionTrackerRef.current = update.state;
+      if (!update.suggestion) return;
+
+      completionSuggestionRef.current = update.suggestion;
+      setCompletionSuggestion(update.suggestion);
+      const label = update.suggestion.kind === "point" ? "um ponto" : "uma passagem";
+      deliverCustomFeedback(
+        `completion_suggestion_${update.suggestion.id}`,
+        `Sugestão experimental: o movimento parece compatível com ${label} concluído. Confirme ou rejeite na tela.`,
+        "attention",
+        true,
+      );
+    },
+    [deliverCustomFeedback],
+  );
+
   const appendTechniqueTrajectory = useCallback(
     (
       point: Point3D,
@@ -820,12 +957,16 @@ export default function App() {
       source: "needle" | "hand",
     ) => {
       if (!sessionRunningRef.current) return;
-      if (trajectorySourceRef.current !== source) techniqueTrajectoryRef.current = [];
+      if (trajectorySourceRef.current !== source) {
+        techniqueTrajectoryRef.current = [];
+        resetCompletionCandidate();
+      }
       trajectorySourceRef.current = source;
       techniqueTrajectoryRef.current = [
         ...techniqueTrajectoryRef.current.slice(-179),
         { point, speed, timestamp },
       ];
+      observeCompletionSignals(point, speed, timestamp, true);
 
       const selected = selectedTechniqueRef.current;
       if (selected) {
@@ -883,7 +1024,7 @@ export default function App() {
         );
       }
     },
-    [deliverCustomFeedback],
+    [deliverCustomFeedback, observeCompletionSignals, resetCompletionCandidate],
   );
 
   const processInstrumentTracking = useCallback(
@@ -1209,6 +1350,9 @@ export default function App() {
           } else {
             setHandVisible(false);
             previousWristRef.current = null;
+            if (!needleTrackRef.current) {
+              observeCompletionSignals(null, 0, now, false);
+            }
             if (isCalibratingRef.current) {
               const remaining = Math.max(0, calibrationEndRef.current - now);
               setCalibrationProgress(
@@ -1237,6 +1381,7 @@ export default function App() {
     deliverFeedback,
     drawHands,
     finishCalibration,
+    observeCompletionSignals,
     processInstrumentTracking,
     processMotion,
   ]);
@@ -1245,38 +1390,56 @@ export default function App() {
     const user = authUserRef.current;
     const techniqueId = selectedTechniqueRef.current;
     const aggregate = sessionAggregateRef.current;
+    const confirmedProgress = pointProgressRef.current;
+    const hasConfirmedProgress =
+      confirmedProgress.pointTimesSeconds.length > 0 ||
+      confirmedProgress.passageTimesSeconds.length > 0;
     if (
       sessionSavedRef.current ||
       !user ||
       !cloudSyncEnabledRef.current ||
       !techniqueId ||
-      aggregate.count < 10
+      (aggregate.count < 10 && !hasConfirmedProgress)
     ) {
       return;
     }
 
     sessionSavedRef.current = true;
     const currentStats = statsRef.current;
+    const hasReliableMotionSummary = aggregate.count >= 10;
+    const savedUserId = user.uid;
     const summary: SessionSummary = {
-      measurementVersion: 2,
+      measurementVersion: 3,
+      completionTrackingVersion: 1,
       ...(profileRef.current ? { calibrationId: profileRef.current.createdAt } : {}),
       techniqueId,
-      durationSeconds: currentStats.elapsedSeconds,
-      averageSteadiness: Math.round(
-        aggregate.steadinessTotal / aggregate.count,
+      durationSeconds: Math.max(
+        currentStats.elapsedSeconds,
+        Math.ceil(confirmedProgress.pointTimesSeconds.at(-1) ?? 0),
+        Math.ceil(confirmedProgress.passageTimesSeconds.at(-1) ?? 0),
       ),
-      handVisibility: currentStats.visibility,
+      averageSteadiness: hasReliableMotionSummary
+        ? Math.round(aggregate.steadinessTotal / aggregate.count)
+        : null,
+      handVisibility: hasReliableMotionSummary ? currentStats.visibility : null,
       averageSpeed:
-        Math.round((aggregate.speedTotal / aggregate.count) * 1000) / 1000,
+        hasReliableMotionSummary
+          ? Math.round((aggregate.speedTotal / aggregate.count) * 1000) / 1000
+          : null,
       feedbackCount: currentStats.feedbackCount,
       trajectorySource: trajectorySourceRef.current,
       detectionConfidence: predictionRef.current?.confidence ?? null,
+      completedPointCount: confirmedProgress.pointTimesSeconds.length,
+      confirmedPointTimesSeconds: [...confirmedProgress.pointTimesSeconds],
+      completedPassageCount: confirmedProgress.passageTimesSeconds.length,
+      confirmedPassageTimesSeconds: [...confirmedProgress.passageTimesSeconds],
       createdAt: new Date().toISOString(),
     };
 
     setSyncStatus("loading");
     void saveSessionSummary(user.uid, summary)
       .then(() => {
+        if (authUserRef.current?.uid !== savedUserId) return;
         setSessionHistory((history) => [
           { ...summary, id: `local-${Date.now()}` },
           ...history,
@@ -1284,6 +1447,7 @@ export default function App() {
         setSyncStatus("synced");
       })
       .catch((error) => {
+        if (authUserRef.current?.uid !== savedUserId) return;
         sessionSavedRef.current = false;
         console.error("Falha ao salvar sessão", error);
         setSyncStatus("error");
@@ -1407,6 +1571,7 @@ export default function App() {
     const nextFacing: CameraFacingMode =
       previousFacing === "environment" ? "user" : "environment";
     setIsSwitchingCamera(true);
+    resetCompletionCandidate(true);
     setCameraError("");
     setHandVisible(false);
     setDetectedHand("—");
@@ -1482,6 +1647,7 @@ export default function App() {
     isSessionRunning,
     isSwitchingCamera,
     requestCameraStream,
+    resetCompletionCandidate,
     trackingTarget,
   ]);
 
@@ -1512,13 +1678,15 @@ export default function App() {
     setHandVisible(false);
     setIsSessionRunning(false);
     sessionRunningRef.current = false;
-  }, [persistCurrentSession]);
+    resetCompletionCandidate();
+  }, [persistCurrentSession, resetCompletionCandidate]);
 
   useEffect(() => stopCamera, [stopCamera]);
 
   const startCalibration = () => {
     if (cameraState !== "ready" || isSwitchingCamera) return;
     if (sessionRunningRef.current) persistCurrentSession();
+    resetCompletionCandidate(true);
     setIsSessionRunning(false);
     sessionRunningRef.current = false;
     setIsCalibrating(true);
@@ -1542,6 +1710,8 @@ export default function App() {
       return;
     }
     setStats(EMPTY_STATS);
+    statsRef.current = EMPTY_STATS;
+    resetCompletionCandidate(true);
     frameCountersRef.current = { total: 0, visible: 0 };
     conditionCountersRef.current = { fast: 0, unstable: 0, edge: 0 };
     recentSpeedsRef.current = [];
@@ -1587,6 +1757,7 @@ export default function App() {
 
   const pauseSession = () => {
     persistCurrentSession();
+    resetCompletionCandidate();
     sessionRunningRef.current = false;
     setIsSessionRunning(false);
     deliverFeedback("session_paused", "neutral", true);
@@ -1597,6 +1768,7 @@ export default function App() {
     techniqueModeRef.current = mode;
     setTechniqueMode(mode);
     setPrediction(null);
+    resetCompletionCandidate(true);
     setIsIdentifyingTechnique(false);
     if (mode === "manual") {
       const fallback = selectedTechniqueRef.current ?? "simple-interrupted";
@@ -1615,6 +1787,7 @@ export default function App() {
     setSelectedTechniqueId(techniqueId);
     setTechniqueStepIndex(0);
     setPrediction(null);
+    resetCompletionCandidate(true);
     const technique = TECHNIQUE_BY_ID[techniqueId];
     setFeedback({
       code: `selected_${techniqueId}`,
@@ -1629,6 +1802,7 @@ export default function App() {
     selectedTechniqueRef.current = technique.id;
     setSelectedTechniqueId(technique.id);
     setTechniqueStepIndex(0);
+    resetCompletionCandidate();
     sessionRunningRef.current = true;
     setIsSessionRunning(true);
     deliverCustomFeedback(
@@ -1639,18 +1813,127 @@ export default function App() {
     );
   };
 
+  const recordConfirmedCompletion = (
+    kind: CompletionSuggestionKind,
+    timestamp: number,
+  ) => {
+    const elapsedSeconds = Math.max(
+      0,
+      Math.round(((timestamp - sessionStartedAtRef.current) / 1000) * 10) / 10,
+    );
+    const current = pointProgressRef.current;
+    const next: PointProgress =
+      kind === "point"
+        ? {
+            ...current,
+            pointTimesSeconds: [...current.pointTimesSeconds, elapsedSeconds],
+          }
+        : {
+            ...current,
+            passageTimesSeconds: [...current.passageTimesSeconds, elapsedSeconds],
+          };
+    pointProgressRef.current = next;
+    setPointProgress(next);
+  };
+
+  const confirmCompletionSuggestion = () => {
+    const suggestion = completionSuggestionRef.current;
+    if (!suggestion || !sessionRunningRef.current) return;
+    const now = performance.now();
+    completionSuggestionRef.current = null;
+    setCompletionSuggestion(null);
+    completionTrackerRef.current = resolveCompletionSuggestion(
+      completionTrackerRef.current,
+      now,
+    );
+    recordConfirmedCompletion(suggestion.kind, now);
+    lastCompletionActionRef.current = now;
+    deliverCustomFeedback(
+      `completion_confirmed_${suggestion.id}`,
+      suggestion.kind === "point"
+        ? "Ponto registrado após sua confirmação."
+        : "Passagem registrada após sua confirmação; ela não foi contada como finalização da sutura.",
+      "success",
+      true,
+    );
+  };
+
+  const rejectCompletionSuggestion = () => {
+    const suggestion = completionSuggestionRef.current;
+    if (!suggestion) return;
+    const now = performance.now();
+    completionSuggestionRef.current = null;
+    setCompletionSuggestion(null);
+    completionTrackerRef.current = resolveCompletionSuggestion(
+      completionTrackerRef.current,
+      now,
+    );
+    deliverCustomFeedback(
+      `completion_rejected_${suggestion.id}`,
+      "Sugestão rejeitada. Nenhuma conclusão foi registrada.",
+      "neutral",
+      true,
+    );
+  };
+
+  const markPointManually = () => {
+    if (!sessionRunningRef.current || !selectedTechniqueRef.current) return;
+    const now = performance.now();
+    if (!canRecordCompletion(now, lastCompletionActionRef.current)) return;
+    lastCompletionActionRef.current = now;
+    completionSuggestionRef.current = null;
+    setCompletionSuggestion(null);
+    completionTrackerRef.current = resolveCompletionSuggestion(
+      completionTrackerRef.current,
+      now,
+    );
+    recordConfirmedCompletion("point", now);
+    deliverCustomFeedback(
+      `manual_point_${Math.round(now)}`,
+      "Ponto marcado manualmente.",
+      "success",
+      true,
+    );
+  };
+
+  const undoLastPoint = () => {
+    const current = pointProgressRef.current;
+    if (!sessionRunningRef.current ||
+        (current.pointTimesSeconds.length === 0 && current.passageTimesSeconds.length === 0)) {
+      return;
+    }
+    const now = performance.now();
+    if (!canRecordCompletion(now, lastCompletionActionRef.current)) return;
+    lastCompletionActionRef.current = now;
+    const lastPoint = current.pointTimesSeconds.at(-1) ?? -1;
+    const lastPassage = current.passageTimesSeconds.at(-1) ?? -1;
+    const next = lastPoint >= lastPassage
+      ? { ...current, pointTimesSeconds: current.pointTimesSeconds.slice(0, -1) }
+      : { ...current, passageTimesSeconds: current.passageTimesSeconds.slice(0, -1) };
+    pointProgressRef.current = next;
+    setPointProgress(next);
+    deliverCustomFeedback(
+      `undo_point_${Math.round(performance.now())}`,
+      "Última confirmação removida da contagem desta sessão.",
+      "neutral",
+      true,
+    );
+  };
+
   const changeInstructionStep = (nextIndex: number) => {
     if (!activeTechnique) return;
     const bounded = Math.min(
       activeTechnique.steps.length - 1,
       Math.max(0, nextIndex),
     );
+    resetCompletionCandidate();
     setTechniqueStepIndex(bounded);
     const step = activeTechnique.steps[bounded];
     deliverCustomFeedback(step.id, step.instruction, "neutral", true);
   };
 
   const clearInstrumentTracking = () => {
+    resetCompletionCandidate();
     colorTargetsRef.current = { needle: null, thread: null };
     needleTrackRef.current = null;
     threadTrackRef.current = null;
@@ -2272,6 +2555,73 @@ export default function App() {
                     <strong>{activeTechnique.steps[techniqueStepIndex].observableCue}</strong>
                   </div>
                   <small>{activeTechnique.caution}</small>
+                  <section
+                    className="completion-panel"
+                    aria-labelledby="completion-panel-title"
+                  >
+                    <div className="completion-panel-heading">
+                      <div>
+                        <span>SUGESTÃO EXPERIMENTAL</span>
+                        <strong id="completion-panel-title">Conclusão de pontos</strong>
+                      </div>
+                      <div className="completion-counts" aria-live="polite">
+                        <span><b>{pointProgress.pointTimesSeconds.length}</b> pontos</span>
+                        <span><b>{pointProgress.passageTimesSeconds.length}</b> passagens</span>
+                      </div>
+                    </div>
+
+                    {completionSuggestion ? (
+                      <div className="completion-suggestion" role="status" aria-live="assertive">
+                        <strong>
+                          Padrão compatível com {completionSuggestion.kind === "point" ? "um ponto finalizado" : "uma passagem concluída"}
+                        </strong>
+                        <span>
+                          Confirme apenas se você observou a conclusão. O app não confirma nó, tensão ou qualidade clínica.
+                        </span>
+                        <div>
+                          <button className="button primary" onClick={confirmCompletionSuggestion}>
+                            Confirmar {completionSuggestion.kind === "point" ? "ponto" : "passagem"}
+                          </button>
+                          <button className="button secondary" onClick={rejectCompletionSuggestion}>
+                            Rejeitar
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <p role="status">
+                        {isSessionRunning
+                          ? techniqueStepIndex === 0
+                            ? "Avance para a etapa de passagem para habilitar sugestões; nas técnicas interrompidas, selecione a etapa final para sugerir pontos. Você também pode marcar manualmente."
+                            : "Aguardando movimento seguido de pausa observada. A sugestão precisa da sua confirmação; perda do sinal não conta como conclusão."
+                          : "Inicie a sessão para acompanhar conclusões."}
+                      </p>
+                    )}
+
+                    <div className="completion-manual-actions">
+                      <button
+                        className="button secondary"
+                        onClick={markPointManually}
+                        disabled={!isSessionRunning}
+                      >
+                        {activeTechnique.id === "simple-continuous" || activeTechnique.id === "running-subcuticular"
+                          ? "Marcar finalização da sutura" : "Marcar ponto manualmente"}
+                      </button>
+                      <button
+                        className="button secondary"
+                        onClick={undoLastPoint}
+                        disabled={!isSessionRunning || (pointProgress.pointTimesSeconds.length === 0 && pointProgress.passageTimesSeconds.length === 0)}
+                      >
+                        Desfazer última confirmação
+                      </button>
+                    </div>
+                    <small>Proteção contra cliques repetidos: aguarde 1,2 segundo entre marcações e antes de desfazer. Os tempos incluem o tempo até sua confirmação.</small>
+                    {(activeTechnique.id === "simple-continuous" ||
+                      activeTechnique.id === "running-subcuticular") && (
+                      <small>
+                        Nesta técnica contínua, a sugestão registra passagens. A finalização só entra como ponto quando você a marca manualmente.
+                      </small>
+                    )}
+                  </section>
                   <div className="instruction-actions">
                     <button
                       className="button secondary"

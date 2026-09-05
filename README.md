@@ -20,6 +20,8 @@ fornece orientações visuais e por voz durante o exercício.
 - cinco técnicas com instruções específicas e navegação por etapas;
 - seleção manual ou sugestão automática do tipo de sutura;
 - rastreamento por cor da ponta da agulha de treino e do fio;
+- sugestão experimental de conclusão, com confirmação/rejeição, marcação manual
+  e opção de desfazer; pontos e passagens são registrados separadamente;
 - login Google com sincronização do perfil motor e histórico no Firestore;
 - painel visual de progressão com indicadores, gráfico temporal, filtro por técnica e histórico recente;
 - alternativa pelo sintetizador do navegador se um áudio não puder ser tocado;
@@ -70,6 +72,10 @@ npm run test
 npm run build
 ```
 
+O roteiro de aceitação para o acompanhamento de conclusões está em
+[docs/VALIDACAO_CONCLUSAO_DE_PONTOS.md](docs/VALIDACAO_CONCLUSAO_DE_PONTOS.md).
+Ele separa a confirmação do usuário da avaliação da qualidade do nó.
+
 ## Publicar na Netlify
 
 O arquivo `netlify.toml` já configura o comando de build, a pasta de publicação,
@@ -116,6 +122,10 @@ numérico de calibração e resumos de sessão. O modelo de mãos está versiona
 - Velocidade e estabilidade são medidas normalizadas pela imagem; não são
   medidas clínicas.
 - Uma única câmera não mede com precisão a profundidade nem a tensão do fio.
+- A sugestão de conclusão usa movimento, etapa selecionada e visibilidade dos
+  sinais calibrados; não reconhece visualmente o nó. Só confirmações humanas
+  entram no contador. Nas técnicas contínuas, sugestões representam passagens,
+  e a finalização é marcada manualmente. Os tempos incluem a demora da confirmação.
 - A calibração atual é local por navegador e por mão principal.
 - O acompanhamento da postura corporal e um detector treinado da agulha e do fio
   pertencem às próximas etapas.

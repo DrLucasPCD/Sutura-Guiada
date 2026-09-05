@@ -20,6 +20,30 @@ function makeSessions(count: number): SessionSummary[] {
 }
 
 describe("ProgressDashboard", () => {
+  it("keeps confirmed counts when motion metrics are unavailable", () => {
+    const session = {
+      ...makeSessions(1)[0],
+      averageSteadiness: null,
+      handVisibility: null,
+      averageSpeed: null,
+      completionTrackingVersion: 1,
+      completedPointCount: 2,
+      confirmedPointTimesSeconds: [30, 70],
+      completedPassageCount: 3,
+    };
+    const html = renderToStaticMarkup(<ProgressDashboard sessions={[session]} />);
+    expect(html).toContain("Pontos confirmados");
+    expect(html).toContain("<dd>2</dd>");
+    expect(html).toContain("<dd>3</dd>");
+    expect(html).toContain("<dd>—</dd>");
+    expect(html).not.toContain("NaN");
+    expect(html).not.toContain("Contagem não registrada");
+  });
+
+  it("does not present legacy sessions as zero completed points", () => {
+    const html = renderToStaticMarkup(<ProgressDashboard sessions={makeSessions(1)} />);
+    expect(html).toContain("Contagem não registrada nesta sessão antiga.");
+  });
   it("mostra KPIs, filtro e gráfico de linha com oito sessões", () => {
     const html = renderToStaticMarkup(
       <ProgressDashboard sessions={makeSessions(8)} />,
