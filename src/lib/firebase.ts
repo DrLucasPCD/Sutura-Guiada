@@ -19,6 +19,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   type DocumentData,
 } from "firebase/firestore";
 import type { CalibrationProfile } from "./motionAnalysis";
@@ -42,6 +43,8 @@ auth.useDeviceLanguage();
 export type AuthUser = User;
 
 export type SessionSummary = {
+  calibrationId?: string;
+  measurementVersion?: number;
   id?: string;
   techniqueId: SutureTechniqueId;
   durationSeconds: number;
@@ -107,6 +110,9 @@ export async function loadMovementProfile(
     medianSpeed: data.medianSpeed,
     comfortableSpeed: data.comfortableSpeed,
     sampleCount: Number(data.sampleCount) || 0,
+    speedVariability: Number(data.speedVariability) || 0,
+    pauseRatio: Number(data.pauseRatio) || 0,
+    movementAmplitude: Number(data.movementAmplitude) || 0,
   };
 }
 
@@ -130,6 +136,8 @@ function mapSession(id: string, data: DocumentData): SessionSummary | null {
   }
   return {
     id,
+    ...(typeof data.calibrationId === "string" ? { calibrationId: data.calibrationId } : {}),
+    ...(typeof data.measurementVersion === "number" ? { measurementVersion: data.measurementVersion } : {}),
     techniqueId: data.techniqueId as SutureTechniqueId,
     durationSeconds: data.durationSeconds,
     averageSteadiness: Number(data.averageSteadiness) || 0,
@@ -148,10 +156,13 @@ function mapSession(id: string, data: DocumentData): SessionSummary | null {
 export async function loadSessionHistory(
   userId: string,
   maximum = 30,
+  afterId?: string,
 ): Promise<SessionSummary[]> {
+  const cursor = afterId ? await getDoc(doc(db, "users", userId, "sessions", afterId)) : null;
   const sessionsQuery = query(
     collection(db, "users", userId, "sessions"),
     orderBy("createdAt", "desc"),
+    ...(cursor?.exists() ? [startAfter(cursor)] : []),
     limit(maximum),
   );
   const snapshot = await getDocs(sessionsQuery);

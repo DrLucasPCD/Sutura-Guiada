@@ -5,11 +5,15 @@ export type Point3D = {
 };
 
 export type MotionSample = {
+  point?: Point3D;
   speed: number;
   timestamp: number;
 };
 
 export type CalibrationProfile = {
+  speedVariability?: number;
+  pauseRatio?: number;
+  movementAmplitude?: number;
   createdAt: string;
   dominantHand: "Left" | "Right";
   medianSpeed: number;
@@ -80,6 +84,9 @@ export function buildCalibrationProfile(
     medianSpeed: median(speeds),
     comfortableSpeed: percentile(speeds, 0.9),
     sampleCount: speeds.length,
+    speedVariability: standardDeviation(speeds.filter((speed) => speed > 0.015)),
+    pauseRatio: speeds.length ? speeds.filter((speed) => speed <= 0.015).length / speeds.length : 0,
+    movementAmplitude: samples.length ? Math.max(0, ...samples.map((sample) => sample.point && samples[0].point ? distance(sample.point, samples[0].point) : 0)) : 0,
   };
 }
 
@@ -90,7 +97,7 @@ export function assessMotion(
 ): MotionAssessment {
   const speed = recentSpeeds.at(-1) ?? 0;
   const activeSpeeds = recentSpeeds.filter((value) => value > 0.015);
-  const variability = standardDeviation(activeSpeeds);
+  const variability = Math.max(0, standardDeviation(activeSpeeds) - (profile.speedVariability ?? 0));
   const reference = Math.max(profile.comfortableSpeed, 0.22);
   const steadiness = Math.round(
     Math.max(0, Math.min(100, 100 - (variability / reference) * 100)),

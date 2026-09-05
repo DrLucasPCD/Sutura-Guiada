@@ -22,6 +22,8 @@ export type ColorTrackResult = {
 };
 
 export type TrackColorOptions = {
+  previous?: { x: number; y: number } | null;
+  maxDistance?: number;
   hueTolerance?: number;
   saturationTolerance?: number;
   valueTolerance?: number;
@@ -96,6 +98,8 @@ export function trackColor(
   options: TrackColorOptions = {},
 ): ColorTrackResult | null {
   const {
+    previous,
+    maxDistance = 0.12,
     hueTolerance = 18,
     saturationTolerance = 0.34,
     valueTolerance = 0.38,
@@ -114,6 +118,7 @@ export function trackColor(
 
   for (let y = 0; y < image.height; y += stride) {
     for (let x = 0; x < image.width; x += stride) {
+      if (previous && Math.hypot(x / image.width - previous.x, y / image.height - previous.y) > maxDistance) continue;
       const index = (y * image.width + x) * 4;
       const rgb = {
         r: image.data[index],

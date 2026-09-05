@@ -5,6 +5,8 @@ import {
   useRef,
   useState,
 } from "react";
+import { videoPoint } from "./lib/videoGeometry";
+import { HandWorker } from "./lib/handWorker";
 import {
   DrawingUtils,
   FilesetResolver,
@@ -96,6 +98,14 @@ function loadCalibration(): CalibrationProfile | null {
   }
 }
 
+function loadPreference(key: string, fallback: number, min: number, max: number) {
+  try {
+    const stored = localStorage.getItem(`sutura-guiada:${key}`);
+    const value = stored === null ? fallback : Number(stored);
+    return Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
+  } catch { return fallback; }
+}
+
 function formatTime(totalSeconds: number): string {
   const minutes = Math.floor(totalSeconds / 60)
     .toString()
@@ -104,6 +114,24 @@ function formatTime(totalSeconds: number): string {
     .toString()
     .padStart(2, "0");
   return `${minutes}:${seconds}`;
+}
+
+function TechniqueIllustration({ technique }: { technique: SutureTechniqueId }) {
+  const paths: Record<SutureTechniqueId, string> = {
+    "simple-interrupted": "M60 40V100 M140 40V100 M220 40V100",
+    "simple-continuous": "M45 40L90 100L130 40L175 100L215 40L255 100",
+    "vertical-mattress": "M70 25V115H85V55H70 M170 25V115H185V55H170",
+    "horizontal-mattress": "M55 45V95H105V45 M165 45V95H215V45",
+    "running-subcuticular": "M40 65L75 75L110 65L145 75L180 65L215 75L250 65",
+  };
+  return <figure className="technique-illustration">
+    <svg viewBox="0 0 300 140" role="img" aria-label={`Esquema simplificado: ${TECHNIQUE_BY_ID[technique].shortName}`}>
+      <rect x="10" y="10" width="280" height="120" rx="18" fill="#f5e8d7" />
+      <path d="M25 70H275" stroke="#946f58" strokeWidth="3" strokeDasharray="5 5" />
+      <path d={paths[technique]} fill="none" stroke="#0a4945" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+    <figcaption>Esquema de orientação sobre a incisão. Profundidade e nós não representados.</figcaption>
+  </figure>;
 }
 
 function formatSessionDate(value?: string): string {
@@ -180,14 +208,15 @@ export function ProgressDashboard({ sessions }: { sessions: SessionSummary[] }) 
     [sessions],
   );
 
+  const [periodDays, setPeriodDays] = useState(0);
+
   const filteredSessions = useMemo(
     () =>
-      techniqueFilter === "all"
-        ? sessions
-        : sessions.filter(
-            (session) => session.techniqueId === techniqueFilter,
-          ),
-    [sessions, techniqueFilter],
+      sessions.filter((session) =>
+        (techniqueFilter === "all" || session.techniqueId === techniqueFilter) &&
+        (!periodDays || (session.createdAt && Date.parse(session.createdAt) >= Date.now() - periodDays * 86400000))
+      ),
+    [sessions, techniqueFilter, periodDays],
   );
 
   const dashboard = useMemo(() => {
@@ -233,12 +262,12 @@ export function ProgressDashboard({ sessions }: { sessions: SessionSummary[] }) 
       averageSteadiness,
       averageVisibility,
       variation:
-        previousAverage === null
+        previous.length < 3 || recent.length < 3 || previousAverage === null || techniqueFilter === "all" || new Set(filteredSessions.slice(0, 6).map((session) => `${session.trajectorySource}:${session.calibrationId ?? "legacy"}:${session.measurementVersion ?? 1}`)).size > 1
           ? null
           : Math.round(recentAverage - previousAverage),
       chronological: [...filteredSessions].reverse(),
     };
-  }, [filteredSessions]);
+  }, [filteredSessions, techniqueFilter]);
 
   const techniqueMix = useMemo(() => {
     const counts = new Map<SutureTechniqueId, number>();
@@ -271,6 +300,17 @@ export function ProgressDashboard({ sessions }: { sessions: SessionSummary[] }) 
   return (
     <>
       <div className="dashboard-toolbar">
+        <label>Período
+          <select value={periodDays} onChange={(event) => setPeriodDays(Number(event.target.value))}>
+            <option value="0">Todo histórico carregado</option><option value="7">Últimos 7 dias</option><option value="30">Últimos 30 dias</option><option value="90">Últimos 90 dias</option>
+          </select>
+        </label>
+        <button className="button secondary" onClick={() => {
+          const blob = new Blob([JSON.stringify(filteredSessions, null, 2)], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
+          const anchor = document.createElement("a"); anchor.href = url; anchor.download = "sutura-guiada-historico.json"; anchor.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }}>Exportar histórico</button>
         <div>
           <strong>Visão geral do treino</strong>
           <span>Fonte: Firebase · últimas {sessions.length} sessões sincronizadas</span>
@@ -321,7 +361,7 @@ export function ProgressDashboard({ sessions }: { sessions: SessionSummary[] }) 
               ? "—"
               : `${dashboard.variation > 0 ? "+" : ""}${dashboard.variation} p.p.`}
           </strong>
-          <small>Últimas 3 versus 3 anteriores</small>
+          <small>Requer 6 sessões da mesma técnica, fonte e calibração. Últimas 3 versus 3 anteriores.</small>
         </article>
       </div>
 
@@ -481,7 +521,7 @@ export default function App() {
   const trackingCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const cameraFacingRef = useRef<CameraFacingMode>("environment");
-  const detectorRef = useRef<HandLandmarker | null>(null);
+  const detectorRef = useRef<HandLandmarker | HandWorker | null>(null);
   const animationFrameRef = useRef<number | null>(null);
   const previousWristRef = useRef<{ point: Point3D; time: number } | null>(null);
   const recentSpeedsRef = useRef<number[]>([]);
@@ -494,6 +534,9 @@ export default function App() {
   const dominantHandRef = useRef<"Left" | "Right">("Right");
   const voiceEnabledRef = useRef(true);
   const volumeRef = useRef(0.85);
+  const feedbackIntervalRef = useRef(FEEDBACK_COOLDOWN_MS);
+  const [feedbackInterval, setFeedbackInterval] = useState(() => loadPreference("interval", 5.5, 5.5, 30));
+  const [speechRate, setSpeechRate] = useState(() => loadPreference("speech-rate", 0.92, 0.65, 1.25));
   const voiceCoachRef = useRef(new VoiceCoach());
   const lastDetectionAtRef = useRef(0);
   const lastFeedbackAtRef = useRef(0);
@@ -527,6 +570,7 @@ export default function App() {
   });
 
   const [cameraState, setCameraState] = useState<CameraState>("idle");
+  const [focusMode, setFocusMode] = useState(false);
   const [cameraFacing, setCameraFacing] =
     useState<CameraFacingMode>("environment");
   const [isSwitchingCamera, setIsSwitchingCamera] = useState(false);
@@ -573,6 +617,8 @@ export default function App() {
     "local" | "loading" | "synced" | "error"
   >("local");
   const [sessionHistory, setSessionHistory] = useState<SessionSummary[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyMessage, setHistoryMessage] = useState("");
 
   useEffect(() => {
     sessionRunningRef.current = isSessionRunning;
@@ -593,6 +639,15 @@ export default function App() {
   useEffect(() => {
     volumeRef.current = volume;
   }, [volume]);
+
+  useEffect(() => {
+    feedbackIntervalRef.current = feedbackInterval * 1000;
+    voiceCoachRef.current.rate = speechRate;
+    try {
+      localStorage.setItem("sutura-guiada:interval", String(feedbackInterval));
+      localStorage.setItem("sutura-guiada:speech-rate", String(speechRate));
+    } catch { /* Preferências continuam disponíveis nesta sessão. */ }
+  }, [feedbackInterval, speechRate]);
 
   useEffect(() => {
     techniqueModeRef.current = techniqueMode;
@@ -673,7 +728,7 @@ export default function App() {
       force = false,
     ): boolean => {
       const now = performance.now();
-      if (!force && now - lastFeedbackAtRef.current < FEEDBACK_COOLDOWN_MS) {
+      if (!force && now - lastFeedbackAtRef.current < feedbackIntervalRef.current) {
         return false;
       }
 
@@ -701,7 +756,7 @@ export default function App() {
       force = false,
     ): boolean => {
       const now = performance.now();
-      if (!force && now - lastFeedbackAtRef.current < FEEDBACK_COOLDOWN_MS) {
+      if (!force && now - lastFeedbackAtRef.current < feedbackIntervalRef.current) {
         return false;
       }
       lastFeedbackAtRef.current = now;
@@ -765,6 +820,7 @@ export default function App() {
       source: "needle" | "hand",
     ) => {
       if (!sessionRunningRef.current) return;
+      if (trajectorySourceRef.current !== source) techniqueTrajectoryRef.current = [];
       trajectorySourceRef.current = source;
       techniqueTrajectoryRef.current = [
         ...techniqueTrajectoryRef.current.slice(-179),
@@ -816,17 +872,7 @@ export default function App() {
       identificationCompletedRef.current = true;
       setIsIdentifyingTechnique(false);
       const technique = TECHNIQUE_BY_ID[adjusted.techniqueId];
-      if (adjusted.confidence >= 0.74) {
-        selectedTechniqueRef.current = adjusted.techniqueId;
-        setSelectedTechniqueId(adjusted.techniqueId);
-        setTechniqueStepIndex(0);
-        deliverCustomFeedback(
-          `detected_${adjusted.techniqueId}`,
-          `Técnica provável: ${technique.name}. Continue e confirme a seleção quando desejar.`,
-          "success",
-          true,
-        );
-      } else {
+      {
         sessionRunningRef.current = false;
         setIsSessionRunning(false);
         deliverCustomFeedback(
@@ -872,6 +918,7 @@ export default function App() {
       const needleResult = colorTargetsRef.current.needle
         ? trackColor(image, colorTargetsRef.current.needle, {
             minPixels: 5,
+            previous: needleTrackRef.current,
             stride: 2,
             hueTolerance: 16,
             saturationTolerance: 0.28,
@@ -968,10 +1015,10 @@ export default function App() {
   ) => {
     if (!trackingTarget || !trackingCanvasRef.current) return;
     const rect = event.currentTarget.getBoundingClientRect();
-    const displayedX = (event.clientX - rect.left) / rect.width;
-    const normalizedX =
-      cameraFacingRef.current === "user" ? 1 - displayedX : displayedX;
-    const normalizedY = (event.clientY - rect.top) / rect.height;
+    const { x: normalizedX, y: normalizedY } = videoPoint(
+      event.clientX - rect.left, event.clientY - rect.top, rect.width, rect.height,
+      event.currentTarget.width, event.currentTarget.height, cameraFacingRef.current === "user",
+    );
     const processingContext = trackingCanvasRef.current.getContext("2d", {
       willReadFrequently: true,
     });
@@ -1066,7 +1113,7 @@ export default function App() {
       }
 
       if (isCalibratingRef.current) {
-        calibrationSamplesRef.current.push({ speed, timestamp });
+        calibrationSamplesRef.current.push({ speed, timestamp, point });
         const remaining = Math.max(0, calibrationEndRef.current - timestamp);
         setCalibrationProgress(
           Math.round(100 - (remaining / CALIBRATION_DURATION_MS) * 100),
@@ -1127,7 +1174,7 @@ export default function App() {
   const runDetectionLoop = useCallback(() => {
     let lastInferenceAt = 0;
 
-    const detect = () => {
+    const detect = async () => {
       const video = videoRef.current;
       const detector = detectorRef.current;
       const now = performance.now();
@@ -1135,12 +1182,18 @@ export default function App() {
       if (video && detector && video.readyState >= 2 && now - lastInferenceAt >= 90) {
         lastInferenceAt = now;
         try {
-          const result = detector.detectForVideo(video, now);
+          const result = await detector.detectForVideo(video, now);
+          if (detectorRef.current !== detector) return;
           drawHands(result.landmarks);
           processInstrumentTracking(video, now);
 
           if (sessionRunningRef.current) {
             frameCountersRef.current.total += 1;
+            setStats((current) => ({
+              ...current,
+              elapsedSeconds: Math.floor((now - sessionStartedAtRef.current) / 1000),
+              visibility: Math.round(frameCountersRef.current.visible / Math.max(1, frameCountersRef.current.total) * 100),
+            }));
           }
 
           if (result.landmarks.length > 0) {
@@ -1171,11 +1224,12 @@ export default function App() {
             }
           }
         } catch (error) {
+          if (detectorRef.current !== detector) return;
           console.error("Falha ao analisar o frame", error);
         }
       }
 
-      animationFrameRef.current = requestAnimationFrame(detect);
+      if (detectorRef.current) animationFrameRef.current = requestAnimationFrame(detect);
     };
 
     animationFrameRef.current = requestAnimationFrame(detect);
@@ -1204,6 +1258,8 @@ export default function App() {
     sessionSavedRef.current = true;
     const currentStats = statsRef.current;
     const summary: SessionSummary = {
+      measurementVersion: 2,
+      ...(profileRef.current ? { calibrationId: profileRef.current.createdAt } : {}),
       techniqueId,
       durationSeconds: currentStats.elapsedSeconds,
       averageSteadiness: Math.round(
@@ -1285,6 +1341,15 @@ export default function App() {
       const stream = await requestCameraStream("environment");
       await attachCameraStream(stream, "environment");
 
+      let backgroundDetector: HandWorker | null = null;
+      try {
+        backgroundDetector = new HandWorker();
+        await backgroundDetector.initialize(WASM_PATH, new URL(MODEL_PATH, location.origin).href);
+        detectorRef.current = backgroundDetector;
+      } catch {
+        backgroundDetector?.close();
+      }
+      if (!detectorRef.current) {
       const vision = await FilesetResolver.forVisionTasks(WASM_PATH);
       const commonOptions = {
         runningMode: "VIDEO" as const,
@@ -1306,6 +1371,7 @@ export default function App() {
         });
       }
 
+      }
       lastDetectionAtRef.current = performance.now();
       setCameraState("ready");
       setFeedback({
@@ -1439,6 +1505,9 @@ export default function App() {
     setThreadTrack(null);
     setTrackingTarget(null);
     setIsSwitchingCamera(false);
+    isCalibratingRef.current = false;
+    setIsCalibrating(false);
+    setCalibrationProgress(0);
     setCameraState("idle");
     setHandVisible(false);
     setIsSessionRunning(false);
@@ -1448,7 +1517,8 @@ export default function App() {
   useEffect(() => stopCamera, [stopCamera]);
 
   const startCalibration = () => {
-    if (cameraState !== "ready") return;
+    if (cameraState !== "ready" || isSwitchingCamera) return;
+    if (sessionRunningRef.current) persistCurrentSession();
     setIsSessionRunning(false);
     sessionRunningRef.current = false;
     setIsCalibrating(true);
@@ -1466,7 +1536,7 @@ export default function App() {
   };
 
   const startSession = () => {
-    if (cameraState !== "ready") return;
+    if (cameraState !== "ready" || isSwitchingCamera) return;
     if (!profileRef.current) {
       startCalibration();
       return;
@@ -1554,7 +1624,7 @@ export default function App() {
   };
 
   const confirmPrediction = () => {
-    if (!prediction) return;
+    if (!prediction || cameraState !== "ready" || isSwitchingCamera) return;
     const technique = TECHNIQUE_BY_ID[prediction.techniqueId];
     selectedTechniqueRef.current = technique.id;
     setSelectedTechniqueId(technique.id);
@@ -1671,8 +1741,37 @@ export default function App() {
     });
   };
 
+  useEffect(() => {
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { setFocusMode(false); return; }
+      const target = event.target as HTMLElement | null;
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || target?.closest("input, select, textarea, button, [contenteditable]")) return;
+      if (event.code === "Space") {
+        event.preventDefault();
+        if (sessionRunningRef.current) pauseSession();
+        else if (!isCalibrating && !isSwitchingCamera) startSession();
+      }
+      if (event.key.toLowerCase() === "r") void voiceCoachRef.current.speakText(feedback.code, feedback.text, volume);
+    };
+    const handleVisibility = () => {
+      if (document.hidden) {
+        if (sessionRunningRef.current) pauseSession();
+        if (isCalibratingRef.current) {
+          isCalibratingRef.current = false; setIsCalibrating(false); setCalibrationProgress(0);
+        }
+        voiceCoachRef.current.stop();
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener("keydown", handleKey);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  });
+
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${focusMode ? "focus-mode" : ""}`}>
       <header className="topbar">
         <div className="brand" aria-label="Sutura Guiada">
           <span className="brand-mark" aria-hidden="true">
@@ -1791,7 +1890,7 @@ export default function App() {
                   <span>
                     Alinhe a incisão simulada na horizontal. O app compara dez
                     segundos de trajetória, ritmo e pausas. Confirme sempre a
-                    sugestão quando a confiança for baixa.
+                    sugestão antes de continuar.
                   </span>
                 </div>
               )}
@@ -1810,7 +1909,7 @@ export default function App() {
                     Sugestão: {TECHNIQUE_BY_ID[prediction.techniqueId].name}
                   </strong>
                   <span>
-                    Confiança estimada: {Math.round(prediction.confidence * 100)}%
+                    Sugestão por movimento, ainda não validada
                     · fonte: {trajectorySourceRef.current === "needle" ? "ponta" : "mão"}
                   </span>
                   <button className="button secondary" onClick={confirmPrediction}>
@@ -1837,6 +1936,7 @@ export default function App() {
         <div className="workspace-grid">
           <section className="camera-card" aria-labelledby="camera-title">
             <div className="card-heading">
+              <button className="button secondary" onClick={() => setFocusMode(!focusMode)}>{focusMode ? "Sair do modo foco" : "Ampliar treino"}</button>
               <div>
                 <p className="section-kicker">CÂMERA</p>
                 <h2 id="camera-title">Campo de treino</h2>
@@ -2105,6 +2205,20 @@ export default function App() {
               </label>
 
               <div className="action-stack">
+                <small>Teclado ou acionador: Espaço inicia/pausa · R repete · Esc sai do modo foco.</small>
+                <label>Velocidade da voz: {speechRate.toFixed(2)}×
+                  <input aria-label="Velocidade da voz" type="range" min="0.65" max="1.25" step="0.01" value={speechRate} onChange={(event) => {
+                    const rate = Number(event.target.value);
+                    setSpeechRate(rate); voiceCoachRef.current.rate = rate;
+                  }} />
+                </label>
+                <label>Intervalo entre orientações: {feedbackInterval} s
+                  <input aria-label="Intervalo entre orientações" type="range" min="5.5" max="30" step="0.5" value={feedbackInterval} onChange={(event) => {
+                    const seconds = Number(event.target.value);
+                    setFeedbackInterval(seconds); feedbackIntervalRef.current = seconds * 1000;
+                  }} />
+                </label>
+                <button className="button secondary" onClick={() => void voiceCoachRef.current.speakText(feedback.code, feedback.text, volume)}>Repetir orientação</button>
                 <button
                   className="button secondary"
                   onClick={startCalibration}
@@ -2151,6 +2265,7 @@ export default function App() {
                   ))}
                 </ol>
                 <div className="instruction-detail">
+                  <TechniqueIllustration technique={activeTechnique.id} />
                   <p>{activeTechnique.steps[techniqueStepIndex].instruction}</p>
                   <div>
                     <span>O app observa</span>
@@ -2244,7 +2359,23 @@ export default function App() {
           </div>
           {currentUser ? (
             sessionHistory.length > 0 ? (
-              <ProgressDashboard sessions={sessionHistory} />
+              <>
+                <ProgressDashboard sessions={sessionHistory} />
+                <button className="button secondary" disabled={loadingHistory} onClick={async () => {
+                  const uid = currentUser.uid;
+                  setLoadingHistory(true); setHistoryMessage("");
+                  try {
+                    const oldest = sessionHistory.filter((session) => session.id && !session.id.startsWith("local-")).at(-1);
+                    const older = await loadSessionHistory(uid, 30, oldest?.id);
+                    if (authUserRef.current?.uid !== uid) return;
+                    setSessionHistory((current) => [...current, ...older.filter((item) => !current.some((existing) => existing.id === item.id))]);
+                    if (!older.length) setHistoryMessage("Você chegou ao início do histórico.");
+                  } catch {
+                    setHistoryMessage("Não foi possível carregar mais sessões. Tente novamente.");
+                  } finally { setLoadingHistory(false); }
+                }}>{loadingHistory ? "Carregando…" : "Carregar sessões anteriores"}</button>
+                <p role="status">{historyMessage}</p>
+              </>
             ) : (
               <div className="empty-history">
                 <strong>Nenhuma sessão salva ainda</strong>
@@ -2275,7 +2406,7 @@ export default function App() {
       </main>
 
       <footer>
-        <span>Sutura Guiada · MVP 0.3</span>
+        <span>Sutura Guiada · MVP 0.4</span>
         <span>Privacidade por padrão</span>
       </footer>
     </div>

@@ -4,7 +4,7 @@ Treinador web assistivo para prática de sutura. O aplicativo usa a câmera para
 acompanhar movimentos das mãos localmente, cria uma calibração individual e
 fornece orientações visuais e por voz durante o exercício.
 
-> Estado atual: MVP 0.3. Esta é uma ferramenta educacional em desenvolvimento,
+> Estado atual: MVP 0.4. Esta é uma ferramenta educacional em desenvolvimento,
 > não um dispositivo médico e não uma avaliação clínica.
 
 ## O que já funciona

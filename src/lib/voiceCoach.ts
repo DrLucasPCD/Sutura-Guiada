@@ -22,6 +22,7 @@ export const FEEDBACK_MESSAGES: Record<FeedbackCode, string> = {
 };
 
 export class VoiceCoach {
+  rate = 0.92;
   private activeAudio: HTMLAudioElement | null = null;
 
   stop(): void {
@@ -44,6 +45,7 @@ export class VoiceCoach {
 
     const audio = new Audio(`/audio/${audioId}.wav`);
     audio.volume = volume;
+    audio.playbackRate = this.rate;
     this.activeAudio = audio;
 
     try {
@@ -57,7 +59,7 @@ export class VoiceCoach {
     if (!("speechSynthesis" in window)) return;
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = "pt-BR";
-    utterance.rate = 0.92;
+    utterance.rate = this.rate;
     utterance.pitch = 1;
     utterance.volume = volume;
     const brazilianVoice = window.speechSynthesis

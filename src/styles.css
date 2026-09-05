@@ -1167,9 +1167,20 @@ main {
 }
 
 .action-stack {
+  font-size: 14px;
   display: grid;
   gap: 9px;
 }
+
+.action-stack label { display: grid; gap: 8px; }
+.technique-illustration { margin: 0 0 16px; }
+.technique-illustration svg { display: block; width: 100%; max-height: 160px; }
+.technique-illustration figcaption { color: var(--muted); font-size: 12px; margin-top: 6px; }
+.action-stack input { width: 100%; min-height: 44px; }
+.action-stack .button, .camera-switch-button { min-height: 48px; }
+.focus-mode > main > :not(.workspace-grid), .focus-mode > footer, .focus-mode > header { display: none; }
+.focus-mode > main { max-width: none; padding: 12px; }
+.focus-mode .workspace-grid { margin-top: 0; }
 
 .action-stack .button {
   width: 100%;
@@ -1335,6 +1346,7 @@ main {
 }
 
 .dashboard-toolbar {
+  flex-wrap: wrap;
   display: flex;
   align-items: end;
   justify-content: space-between;
@@ -1675,7 +1687,7 @@ main {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--green-600);
+  background: var(--green-700);
 }
 
 .recent-history-heading {
