@@ -41,6 +41,8 @@ import {
   type TechniquePrediction,
   type TrajectorySample,
 } from "./lib/sutureTechniques";
+import { gripCenter, trackMotion } from "./lib/visualMotion";
+import { edgeCue } from "./lib/voiceCoach";
 import {
   createCompletionTracker,
   canRecordCompletion,
@@ -608,6 +610,8 @@ export default function App() {
   const lastDetectionAtRef = useRef(0);
   const lastFeedbackAtRef = useRef(0);
   const lastPositiveAtRef = useRef(0);
+  const lastAlertRef = useRef({ id: "", time: -Infinity });
+  const centeredFramesRef = useRef(0);
   const frameCountersRef = useRef({ total: 0, visible: 0 });
   const conditionCountersRef = useRef({ fast: 0, unstable: 0, edge: 0 });
   const colorTargetsRef = useRef<{
@@ -855,6 +859,14 @@ export default function App() {
     },
     [],
   );
+
+  const liveAlert = useCallback((id: string, message: string, now: number) => {
+    const last = lastAlertRef.current;
+    if (completionSuggestionRef.current || now - lastFeedbackAtRef.current < 2400 ||
+        now - last.time < (last.id === id ? Math.max(10000, feedbackIntervalRef.current) : 3000)) return false;
+    lastAlertRef.current = { id, time: now };
+    return deliverCustomFeedback(id, message, "attention", true);
+  }, [deliverCustomFeedback]);
 
   const finishCalibration = useCallback(() => {
     isCalibratingRef.current = false;
@@ -1234,16 +1246,45 @@ export default function App() {
 
   const processMotion = useCallback(
     (
-      wrist: NormalizedLandmark,
+      hand: NormalizedLandmark[],
       timestamp: number,
       handedness: string,
     ) => {
-      const point = { x: wrist.x, y: wrist.y, z: wrist.z };
+      const useGrip = isCalibratingRef.current || profileRef.current?.trackingMethod === "grip-v1";
+      const raw = useGrip ? gripCenter(hand) : hand[0];
+      if (!raw) return;
       const previous = previousWristRef.current;
-      const speed = previous
-        ? calculateSpeed(previous.point, point, timestamp - previous.time)
-        : 0;
+      const tracked = trackMotion(previous, raw, timestamp);
+      const point = useGrip ? tracked.point : raw;
+      const speed = useGrip || tracked.restart || !previous ? tracked.speed
+        : calculateSpeed(previous.point, point, timestamp - previous.time);
       previousWristRef.current = { point, time: timestamp };
+      const overlay = canvasRef.current;
+      const context = overlay?.getContext("2d");
+      if (overlay && context) {
+        context.save();
+        context.beginPath();
+        context.arc(point.x * overlay.width, point.y * overlay.height, 10, 0, Math.PI * 2);
+        context.fillStyle = "#ffcf40";
+        context.fill();
+        context.strokeStyle = "#192d38";
+        context.lineWidth = 3;
+        context.stroke();
+        context.restore();
+      }
+      if (tracked.restart) {
+        if (isCalibratingRef.current && timestamp >= calibrationEndRef.current) finishCalibration();
+        recentSpeedsRef.current = [];
+        conditionCountersRef.current = { fast: 0, unstable: 0, edge: 0 };
+        if (!needleTrackRef.current) {
+          techniqueTrajectoryRef.current = [];
+          observeCompletionSignals(null, 0, timestamp, false);
+        }
+        lastDetectionAtRef.current = timestamp;
+        setHandVisible(true);
+        if (sessionRunningRef.current) frameCountersRef.current.visible += 1;
+        return;
+      }
       recentSpeedsRef.current = [...recentSpeedsRef.current.slice(-23), speed];
       lastDetectionAtRef.current = timestamp;
       setHandVisible(true);
@@ -1275,6 +1316,8 @@ export default function App() {
       sessionAggregateRef.current.steadinessTotal += assessment.steadiness;
       sessionAggregateRef.current.speedTotal += assessment.speed;
       const counters = conditionCountersRef.current;
+      centeredFramesRef.current = point.x > 0.15 && point.x < 0.85 &&
+        point.y > 0.15 && point.y < 0.85 ? centeredFramesRef.current + 1 : 0;
       counters.fast = assessment.tooFast ? counters.fast + 1 : 0;
       counters.unstable = assessment.unstable ? counters.unstable + 1 : 0;
       counters.edge = assessment.nearFrameEdge ? counters.edge + 1 : 0;
@@ -1294,22 +1337,35 @@ export default function App() {
         speed: assessment.speed,
       }));
 
-      if (counters.edge >= 7) {
-        if (deliverFeedback("recenter", "attention")) counters.edge = 0;
-      } else if (counters.fast >= 5) {
-        if (deliverFeedback("slow_down", "attention")) counters.fast = 0;
-      } else if (counters.unstable >= 8) {
-        if (deliverFeedback("stabilize", "attention")) counters.unstable = 0;
+      if (completionSuggestionRef.current) return;
+      const technique = selectedTechniqueRef.current;
+      const step = technique && TECHNIQUE_BY_ID[technique].steps[techniqueStepIndexRef.current];
+      if (counters.edge >= 4) {
+        liveAlert("live_edge", edgeCue(point.x, point.y, cameraFacingRef.current === "user"), timestamp);
+      } else if (counters.fast >= 4) {
+        liveAlert("live_fast", "Acima do seu ritmo calibrado. Reduza um pouco a velocidade.", timestamp);
+      } else if (counters.unstable >= 6 && speed > 0.015) {
+        liveAlert("live_variation", "O ritmo está variando. Faça uma pausa e retome devagar.", timestamp);
+      } else if (centeredFramesRef.current >= 5 &&
+        ["live_edge", "live_missing"].includes(lastAlertRef.current.id) &&
+        timestamp - lastAlertRef.current.time < 12000 &&
+        timestamp - lastFeedbackAtRef.current >= 3000) {
+        lastAlertRef.current = { id: "centered", time: timestamp };
+        deliverCustomFeedback("live_centered", "Mão de volta ao centro.", "success", true);
       } else if (
+        recentSpeedsRef.current.slice(-8).filter(value => value > 0.015).length >= 6 &&
+        !assessment.nearFrameEdge && !assessment.tooFast &&
         assessment.steadiness >= 72 &&
         timestamp - lastPositiveAtRef.current > 20_000
       ) {
-        if (deliverFeedback("good_control", "success")) {
+        if (deliverCustomFeedback("live_steady", step
+          ? `Etapa ${techniqueStepIndexRef.current + 1}. Seu ritmo está estável. Mantenha essa velocidade.`
+          : "Ritmo estável durante o movimento.", "success")) {
           lastPositiveAtRef.current = timestamp;
         }
       }
     },
-    [appendTechniqueTrajectory, deliverFeedback, finishCalibration],
+    [appendTechniqueTrajectory, deliverCustomFeedback, finishCalibration, observeCompletionSignals, liveAlert],
   );
 
   const runDetectionLoop = useCallback(() => {
@@ -1337,17 +1393,17 @@ export default function App() {
             }));
           }
 
-          if (result.landmarks.length > 0) {
-            let selectedIndex = result.handedness.findIndex(
-              (categories) =>
-                categories[0]?.categoryName === dominantHandRef.current,
-            );
-            if (selectedIndex < 0) selectedIndex = 0;
+          const selectedIndex = result.handedness.findIndex(
+            categories => categories[0]?.categoryName === dominantHandRef.current,
+          );
+          if (selectedIndex >= 0 && gripCenter(result.landmarks[selectedIndex] ?? [])) {
             const label =
               result.handedness[selectedIndex]?.[0]?.categoryName ??
               dominantHandRef.current;
-            processMotion(result.landmarks[selectedIndex][0], now, label);
+            processMotion(result.landmarks[selectedIndex], now, label);
           } else {
+            setDetectedHand("—");
+            centeredFramesRef.current = 0;
             setHandVisible(false);
             previousWristRef.current = null;
             if (!needleTrackRef.current) {
@@ -1362,8 +1418,9 @@ export default function App() {
             }
             if (sessionRunningRef.current) {
               const missingFor = now - lastDetectionAtRef.current;
-              if (missingFor > 1_600) {
-                deliverFeedback("hand_missing", "attention");
+              if (missingFor > 950) {
+                const side = dominantHandRef.current === "Left" ? "esquerda" : "direita";
+                liveAlert("live_missing", `Perdi a mão ${side}. Mostre a palma e os dedos no centro da imagem.`, now);
               }
             }
           }
@@ -1380,6 +1437,7 @@ export default function App() {
   }, [
     deliverFeedback,
     drawHands,
+    liveAlert,
     finishCalibration,
     observeCompletionSignals,
     processInstrumentTracking,
@@ -1409,7 +1467,7 @@ export default function App() {
     const hasReliableMotionSummary = aggregate.count >= 10;
     const savedUserId = user.uid;
     const summary: SessionSummary = {
-      measurementVersion: 3,
+      measurementVersion: profileRef.current?.trackingMethod ? 4 : 3,
       completionTrackingVersion: 1,
       ...(profileRef.current ? { calibrationId: profileRef.current.createdAt } : {}),
       techniqueId,
@@ -1732,6 +1790,7 @@ export default function App() {
     sessionStartedAtRef.current = now;
     lastDetectionAtRef.current = now;
     lastPositiveAtRef.current = now;
+    lastAlertRef.current = { id: "", time: -Infinity };
     sessionRunningRef.current = true;
     setIsSessionRunning(true);
     if (techniqueModeRef.current === "automatic") {
@@ -2416,6 +2475,9 @@ export default function App() {
                 </div>
                 {profile && <span className="saved-badge">Calibrado {profileDate}</span>}
               </div>
+              {profile && !profile.trackingMethod && (
+                <p>Seu perfil usa o punho. Recalibre por 10 segundos para acompanhar também a palma, o polegar e o indicador.</p>
+              )}
 
               <label className="field-label" htmlFor="dominant-hand">
                 Mão principal
@@ -2436,6 +2498,7 @@ export default function App() {
                   Esquerda
                 </button>
               </div>
+              <small>O círculo amarelo indica a posição acompanhada. Se ele não aparecer, confira qual mão a câmera reconhece e ajuste a seleção.</small>
 
               <div className="settings-row">
                 <label className="switch-label">

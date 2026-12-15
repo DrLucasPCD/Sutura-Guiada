@@ -11,6 +11,7 @@ export type MotionSample = {
 };
 
 export type CalibrationProfile = {
+  trackingMethod?: "grip-v1";
   speedVariability?: number;
   pauseRatio?: number;
   movementAmplitude?: number;
@@ -79,6 +80,7 @@ export function buildCalibrationProfile(
     .filter((speed) => Number.isFinite(speed) && speed >= 0 && speed < 8);
 
   return {
+    trackingMethod: "grip-v1",
     createdAt: new Date().toISOString(),
     dominantHand,
     medianSpeed: median(speeds),

@@ -21,6 +21,14 @@ export const FEEDBACK_MESSAGES: Record<FeedbackCode, string> = {
   session_paused: "Sessão pausada.",
 };
 
+export function edgeCue(x: number, y: number, mirror: boolean) {
+  const screenX = mirror ? 1 - x : x;
+  const edge = Math.min(screenX, 1 - screenX) < Math.min(y, 1 - y)
+    ? (screenX < 0.5 ? "esquerda" : "direita")
+    : (y < 0.5 ? "superior" : "inferior");
+  return `Mão na borda ${edge} da tela. Volte ao centro.`;
+}
+
 export class VoiceCoach {
   rate = 0.92;
   private activeAudio: HTMLAudioElement | null = null;
@@ -51,6 +59,7 @@ export class VoiceCoach {
     try {
       await audio.play();
     } catch {
+      if (this.activeAudio !== audio) return;
       this.speakWithBrowser(text, volume);
     }
   }

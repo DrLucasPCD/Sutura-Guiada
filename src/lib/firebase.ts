@@ -111,6 +111,7 @@ export async function loadMovementProfile(
   }
   return {
     createdAt: data.createdAt,
+    ...(data.trackingMethod === "grip-v1" ? { trackingMethod: "grip-v1" as const } : {}),
     dominantHand: data.dominantHand === "Left" ? "Left" : "Right",
     medianSpeed: data.medianSpeed,
     comfortableSpeed: data.comfortableSpeed,
