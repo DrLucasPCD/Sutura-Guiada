@@ -45,6 +45,7 @@ export type AuthUser = User;
 export type SessionSummary = {
   calibrationId?: string;
   measurementVersion?: number;
+  overlap?: number;
   completionTrackingVersion?: number;
   id?: string;
   techniqueId: SutureTechniqueId;
@@ -149,6 +150,7 @@ function mapSession(id: string, data: DocumentData): SessionSummary | null {
       : {}),
     techniqueId: data.techniqueId as SutureTechniqueId,
     durationSeconds: data.durationSeconds,
+    ...(typeof data.overlap === "number" ? { overlap: data.overlap } : {}),
     averageSteadiness:
       typeof data.averageSteadiness === "number" ? data.averageSteadiness : null,
     handVisibility:

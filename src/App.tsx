@@ -43,6 +43,8 @@ import {
 } from "./lib/sutureTechniques";
 import { gripCenter, trackMotion } from "./lib/visualMotion";
 import { edgeCue } from "./lib/voiceCoach";
+import { Practice, reference } from "./lib/adaptive";
+import { Commands } from "./Commands";
 import {
   createCompletionTracker,
   canRecordCompletion,
@@ -563,6 +565,7 @@ export function ProgressDashboard({ sessions }: { sessions: SessionSummary[] }) 
                 <dt>Passagens confirmadas</dt>
                 <dd>{session.completedPassageCount ?? "—"}</dd>
               </div>
+              <div><dt>Movimento simultâneo</dt><dd>{formatOptionalPercent(session.overlap ?? null)}</dd></div>
               <div>
                 <dt>Intervalo médio até confirmar ponto</dt>
                 <dd>
@@ -698,6 +701,11 @@ export default function App() {
     "local" | "loading" | "synced" | "error"
   >("local");
   const [sessionHistory, setSessionHistory] = useState<SessionSummary[]>([]);
+  const practice = useRef(new Practice());
+  const personal = useRef<number | null>(null);
+  const usual = useMemo(() => reference(sessionHistory, selectedTechniqueId ?? "", profile?.createdAt),
+    [sessionHistory, selectedTechniqueId, profile]);
+  useEffect(() => { personal.current = usual; }, [usual]);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [historyMessage, setHistoryMessage] = useState("");
 
@@ -1339,11 +1347,19 @@ export default function App() {
 
       if (completionSuggestionRef.current) return;
       const technique = selectedTechniqueRef.current;
+      const tired = technique && speed > 0.015 && !assessment.nearFrameEdge &&
+        practice.current.sample(timestamp, assessment.steadiness);
       const step = technique && TECHNIQUE_BY_ID[technique].steps[techniqueStepIndexRef.current];
       if (counters.edge >= 4) {
         liveAlert("live_edge", edgeCue(point.x, point.y, cameraFacingRef.current === "user"), timestamp);
       } else if (counters.fast >= 4) {
         liveAlert("live_fast", "Acima do seu ritmo calibrado. Reduza um pouco a velocidade.", timestamp);
+      } else if (tired) {
+        practice.current.reminded = liveAlert("live_break",
+          "O ritmo variou mais do que no início. Se estiver cansado, faça uma pausa.", timestamp);
+      } else if (personal.current !== null && assessment.steadiness < personal.current - 15 &&
+          speed > 0.015 && counters.unstable >= 3) {
+        liveAlert("live_history", "Mais variação que nos seus treinos desta técnica. Retome no seu ritmo.", timestamp);
       } else if (counters.unstable >= 6 && speed > 0.015) {
         liveAlert("live_variation", "O ritmo está variando. Faça uma pausa e retome devagar.", timestamp);
       } else if (centeredFramesRef.current >= 5 &&
@@ -1355,7 +1371,7 @@ export default function App() {
       } else if (
         recentSpeedsRef.current.slice(-8).filter(value => value > 0.015).length >= 6 &&
         !assessment.nearFrameEdge && !assessment.tooFast &&
-        assessment.steadiness >= 72 &&
+        assessment.steadiness >= Math.max(72, personal.current ?? 0) &&
         timestamp - lastPositiveAtRef.current > 20_000
       ) {
         if (deliverCustomFeedback("live_steady", step
@@ -1386,6 +1402,10 @@ export default function App() {
 
           if (sessionRunningRef.current) {
             frameCountersRef.current.total += 1;
+            practice.current.hands(["Left", "Right"].map(side => {
+              const i = result.handedness.findIndex(h => h[0]?.categoryName === side);
+              return gripCenter(result.landmarks[i] ?? []);
+            }), now);
             setStats((current) => ({
               ...current,
               elapsedSeconds: Math.floor((now - sessionStartedAtRef.current) / 1000),
@@ -1469,6 +1489,7 @@ export default function App() {
     const summary: SessionSummary = {
       measurementVersion: profileRef.current?.trackingMethod ? 4 : 3,
       completionTrackingVersion: 1,
+      ...(practice.current.overlap !== null ? { overlap: practice.current.overlap } : {}),
       ...(profileRef.current ? { calibrationId: profileRef.current.createdAt } : {}),
       techniqueId,
       durationSeconds: Math.max(
@@ -1768,6 +1789,7 @@ export default function App() {
       return;
     }
     setStats(EMPTY_STATS);
+    practice.current = new Practice();
     statsRef.current = EMPTY_STATS;
     resetCompletionCandidate(true);
     frameCountersRef.current = { total: 0, visible: 0 };
@@ -2551,6 +2573,22 @@ export default function App() {
               </label>
 
               <div className="action-stack">
+                <small>{usual === null ? "Referência pessoal disponível após 3 treinos de 30 s com a mesma técnica, calibração nova e pelo menos 75% de visibilidade." :
+                  "Estabilidade habitual nesta técnica · " + usual + "%"}</small>
+                <small>Movimento simultâneo · {formatOptionalPercent(practice.current.overlap)} dos quadros ativos com ambas as mãos visíveis. Uma mão pode ficar parada para apoiar.</small>
+                {cameraState === "ready" && <Commands run={word => {
+                  if (isSwitchingCamera || isCalibratingRef.current) return false;
+                  if (word === "repetir") void voiceCoachRef.current.speakText(feedback.code, feedback.text, volume);
+                  else if (word === "iniciar" && !sessionRunningRef.current && profile && (!prediction || selectedTechniqueId)) startSession();
+                  else if (word === "pausar" && sessionRunningRef.current) pauseSession();
+                  else if (word === "confirmar" && completionSuggestionRef.current) confirmCompletionSuggestion();
+                  else if (word === "rejeitar" && completionSuggestionRef.current) rejectCompletionSuggestion();
+                  else if (word === "confirmar" && prediction && !selectedTechniqueId) confirmPrediction();
+                  else if (activeTechnique && (word === "avançar" || word === "voltar"))
+                    changeInstructionStep(techniqueStepIndex + (word === "avançar" ? 1 : -1));
+                  else return false;
+                  return true;
+                }} />}
                 <small>Teclado ou acionador: Espaço inicia/pausa · R repete · Esc sai do modo foco.</small>
                 <label>Velocidade da voz: {speechRate.toFixed(2)}×
                   <input aria-label="Velocidade da voz" type="range" min="0.65" max="1.25" step="0.01" value={speechRate} onChange={(event) => {
