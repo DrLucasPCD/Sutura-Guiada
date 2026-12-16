@@ -1393,13 +1393,32 @@ export default function App() {
   const runDetectionLoop = useCallback(() => {
     let lastInferenceAt = 0;
     let lastVideoTime = -1;
+    let clearedStaleFrame = true;
     let lastSide = dominantHandRef.current;
     let associateHands = createHandContinuity<NormalizedLandmark>();
+
+    const clearTracking = () => {
+      associateHands = createHandContinuity<NormalizedLandmark>();
+      drawHands([]);
+      setHandVisible(false);
+      setDetectedHand("—");
+      previousWristRef.current = null;
+      centeredFramesRef.current = 0;
+      techniqueTrajectoryRef.current = [];
+      recentSpeedsRef.current = [];
+      practice.current.previous = [null, null];
+    };
 
     const detect = async () => {
       const video = videoRef.current;
       const detector = detectorRef.current;
       const now = performance.now();
+
+      if (!clearedStaleFrame && now - lastInferenceAt >= 450 &&
+          (!video || video.readyState < 2 || video.currentTime === lastVideoTime)) {
+        clearedStaleFrame = true;
+        clearTracking();
+      }
 
       if (video && detector && video.readyState >= 2 && video.currentTime !== lastVideoTime && now - lastInferenceAt >= 90) {
         lastInferenceAt = now;
@@ -1407,6 +1426,7 @@ export default function App() {
         try {
           const result = await detector.detectForVideo(video, now);
           if (detectorRef.current !== detector) return;
+          clearedStaleFrame = false;
           if (lastSide !== dominantHandRef.current) {
             lastSide = dominantHandRef.current;
             associateHands = createHandContinuity<NormalizedLandmark>();
@@ -1454,12 +1474,8 @@ export default function App() {
           }
         } catch (error) {
           if (detectorRef.current !== detector) return;
-          associateHands = createHandContinuity<NormalizedLandmark>();
-          drawHands([]);
-          setHandVisible(false);
-          setDetectedHand("—");
-          previousWristRef.current = null;
-          centeredFramesRef.current = 0;
+          clearedStaleFrame = true;
+          clearTracking();
           console.error("Falha ao analisar o frame", error);
         }
       }
