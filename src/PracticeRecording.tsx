@@ -116,10 +116,14 @@ export function usePracticeRecording() {
 }
 
 export function PracticeRecording({
-  recording, ready, source,
-}: { recording: ReturnType<typeof usePracticeRecording>; ready: boolean; source: () => MediaStream | null }) {
+  recording, cameraReady, cameraBusy, onStart,
+}: {
+  recording: ReturnType<typeof usePracticeRecording>;
+  cameraReady: boolean;
+  cameraBusy: boolean;
+  onStart: () => Promise<void>;
+}) {
   const { state, clip, elapsed, message } = recording;
-  if (!ready && state === "idle" && !clip && !message) return null;
   const time = `${String(Math.floor(elapsed / 60)).padStart(2, "0")}:${String(elapsed % 60).padStart(2, "0")}`;
 
   return (
@@ -138,12 +142,14 @@ export function PracticeRecording({
             <button className="text-button" onClick={recording.clear}>Fechar prévia</button>
           </>
         ) : typeof MediaRecorder !== "undefined" ? (
-          <button className="button secondary" onClick={() => recording.start(source())} disabled={!ready}>Gravar treino</button>
-        ) : <span>Este navegador não oferece gravação de vídeo.</span>}
+          <button className="button primary" onClick={() => void onStart()} disabled={cameraBusy}>
+            <span aria-hidden="true">●</span> Gravar treino
+          </button>
+        ) : <span>A gravação não está disponível neste navegador. Abra o Sutura Guiada no Safari ou Chrome.</span>}
       </div>
       {clip && <video src={clip.url} playsInline controls preload="metadata" aria-label="Prévia do treino gravado" />}
       {message && <p role="status">{message}</p>}
-      <p>{clip ? "Baixe antes de fechar a prévia ou sair da página. O vídeo não é salvo no histórico." : "Só a imagem da câmera, sem som e sem envio. Até 20 minutos por vídeo."}</p>
+      <p>{clip ? "Baixe antes de fechar a prévia ou sair da página. O vídeo não é salvo no histórico." : cameraReady ? "Só a imagem da câmera, sem som e sem envio. Até 20 minutos por vídeo." : "O botão ativa a câmera, se necessário, e começa a gravar sem microfone."}</p>
     </section>
   );
 }

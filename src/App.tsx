@@ -2372,6 +2372,16 @@ export default function App() {
               </span>
             </div>
 
+            <PracticeRecording
+              recording={recording}
+              cameraReady={cameraState === "ready"}
+              cameraBusy={cameraState === "loading" || isSwitchingCamera}
+              onStart={async () => {
+                if (cameraState !== "ready") await startCamera();
+                if (streamRef.current) recording.start(streamRef.current);
+              }}
+            />
+
             <div
               className={`video-stage ${cameraFacing === "user" ? "is-user-facing" : "is-environment-facing"}`}
             >
@@ -2465,7 +2475,6 @@ export default function App() {
               )}
             </div>
 
-            <PracticeRecording recording={recording} ready={cameraState === "ready" && !isSwitchingCamera} source={() => streamRef.current} />
             <PostureFeedback key={cameraFacing + cameraState} video={videoRef} ready={cameraState === "ready" && !isSwitchingCamera} source={cameraFacing} />
 
             <div className="instrument-tracker">
