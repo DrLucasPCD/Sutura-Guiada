@@ -9,7 +9,7 @@ fornece orientações visuais e por voz durante o exercício.
 
 ## O que já funciona
 
-- acesso seguro à câmera, sem gravação de vídeo;
+- acesso seguro à câmera e gravação opcional do treino, sem microfone nem upload (prévia temporária, exportável no aparelho);
 - alternância entre câmera traseira e frontal em iPhone, iPad e aparelhos compatíveis;
 - detecção de até duas mãos com MediaPipe Hand Landmarker;
 - seleção da mão principal;

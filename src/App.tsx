@@ -1,3 +1,4 @@
+import { PracticeRecording, usePracticeRecording } from "./PracticeRecording";
 import PostureFeedback from "./PostureFeedback";
 import { SessionReportButton } from "./SessionReport";
 import {
@@ -593,6 +594,8 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const trackingCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const recording = usePracticeRecording();
+  const stopRecording = recording.stop;
   const cameraFacingRef = useRef<CameraFacingMode>("environment");
   const detectorRef = useRef<HandLandmarker | HandWorker | null>(null);
   const animationFrameRef = useRef<number | null>(null);
@@ -1782,6 +1785,7 @@ export default function App() {
   ]);
 
   const stopCamera = useCallback(() => {
+    stopRecording();
     if (sessionRunningRef.current) persistCurrentSession();
     if (animationFrameRef.current !== null) {
       cancelAnimationFrame(animationFrameRef.current);
@@ -1809,7 +1813,7 @@ export default function App() {
     setIsSessionRunning(false);
     sessionRunningRef.current = false;
     resetCompletionCandidate();
-  }, [persistCurrentSession, resetCompletionCandidate]);
+  }, [persistCurrentSession, resetCompletionCandidate, stopRecording]);
 
   useEffect(() => stopCamera, [stopCamera]);
 
@@ -2427,15 +2431,18 @@ export default function App() {
                   onClick={() => void switchCamera()}
                   disabled={
                     isSwitchingCamera ||
+                    recording.state !== "idle" ||
                     isSessionRunning ||
                     isCalibrating ||
                     Boolean(trackingTarget)
                   }
                   aria-label={`Trocar para câmera ${cameraFacing === "environment" ? "frontal" : "traseira"}`}
                   title={
-                    isSessionRunning || isCalibrating
-                      ? "Pause o treino ou a calibração para trocar de câmera"
-                      : undefined
+                    recording.state !== "idle"
+                      ? "Encerre a gravação para trocar de câmera"
+                      : isSessionRunning || isCalibrating
+                        ? "Pause o treino ou a calibração para trocar de câmera"
+                        : undefined
                   }
                 >
                   <Icon name="cameraSwitch" />
@@ -2458,6 +2465,7 @@ export default function App() {
               )}
             </div>
 
+            <PracticeRecording recording={recording} ready={cameraState === "ready" && !isSwitchingCamera} source={() => streamRef.current} />
             <PostureFeedback key={cameraFacing + cameraState} video={videoRef} ready={cameraState === "ready" && !isSwitchingCamera} source={cameraFacing} />
 
             <div className="instrument-tracker">
@@ -2522,7 +2530,7 @@ export default function App() {
 
             <div className="camera-footer">
               <span>
-                <Icon name="shield" /> Nenhuma imagem é gravada ou enviada
+                <Icon name="shield" /> Imagem processada no aparelho
               </span>
               {cameraState === "ready" && (
                 <button className="text-button" onClick={stopCamera}>
