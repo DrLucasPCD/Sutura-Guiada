@@ -42,6 +42,7 @@ import {
   type TrajectorySample,
 } from "./lib/sutureTechniques";
 import { gripCenter, trackMotion } from "./lib/visualMotion";
+import { createHandContinuity } from "./lib/handContinuity";
 import { edgeCue } from "./lib/voiceCoach";
 import { Practice, reference } from "./lib/adaptive";
 import { Commands } from "./Commands";
@@ -1391,26 +1392,33 @@ export default function App() {
 
   const runDetectionLoop = useCallback(() => {
     let lastInferenceAt = 0;
+    let lastVideoTime = -1;
+    let lastSide = dominantHandRef.current;
+    let associateHands = createHandContinuity<NormalizedLandmark>();
 
     const detect = async () => {
       const video = videoRef.current;
       const detector = detectorRef.current;
       const now = performance.now();
 
-      if (video && detector && video.readyState >= 2 && now - lastInferenceAt >= 90) {
+      if (video && detector && video.readyState >= 2 && video.currentTime !== lastVideoTime && now - lastInferenceAt >= 90) {
         lastInferenceAt = now;
+        lastVideoTime = video.currentTime;
         try {
           const result = await detector.detectForVideo(video, now);
           if (detectorRef.current !== detector) return;
-          drawHands(result.landmarks);
+          if (lastSide !== dominantHandRef.current) {
+            lastSide = dominantHandRef.current;
+            associateHands = createHandContinuity<NormalizedLandmark>();
+            previousWristRef.current = null;
+          }
+          const hands = associateHands(result.landmarks, result.handedness, now);
+          drawHands(Object.values(hands));
           processInstrumentTracking(video, now);
 
           if (sessionRunningRef.current) {
             frameCountersRef.current.total += 1;
-            practice.current.hands(["Left", "Right"].map(side => {
-              const i = result.handedness.findIndex(h => h[0]?.categoryName === side);
-              return gripCenter(result.landmarks[i] ?? []);
-            }), now);
+            practice.current.hands([gripCenter(hands.Left ?? []), gripCenter(hands.Right ?? [])], now);
             setStats((current) => ({
               ...current,
               elapsedSeconds: Math.floor((now - sessionStartedAtRef.current) / 1000),
@@ -1418,14 +1426,9 @@ export default function App() {
             }));
           }
 
-          const selectedIndex = result.handedness.findIndex(
-            categories => categories[0]?.categoryName === dominantHandRef.current,
-          );
-          if (selectedIndex >= 0 && gripCenter(result.landmarks[selectedIndex] ?? [])) {
-            const label =
-              result.handedness[selectedIndex]?.[0]?.categoryName ??
-              dominantHandRef.current;
-            processMotion(result.landmarks[selectedIndex], now, label);
+          const selected = hands[dominantHandRef.current];
+          if (selected) {
+            processMotion(selected, now, dominantHandRef.current);
           } else {
             setDetectedHand("—");
             centeredFramesRef.current = 0;
@@ -1445,12 +1448,18 @@ export default function App() {
               const missingFor = now - lastDetectionAtRef.current;
               if (missingFor > 950) {
                 const side = dominantHandRef.current === "Left" ? "esquerda" : "direita";
-                liveAlert("live_missing", `Perdi a mão ${side}. Mostre a palma e os dedos no centro da imagem.`, now);
+                liveAlert("live_missing", `Perdi a mão ${side}. Separe as mãos e mostre a palma e os dedos no centro da imagem.`, now);
               }
             }
           }
         } catch (error) {
           if (detectorRef.current !== detector) return;
+          associateHands = createHandContinuity<NormalizedLandmark>();
+          drawHands([]);
+          setHandVisible(false);
+          setDetectedHand("—");
+          previousWristRef.current = null;
+          centeredFramesRef.current = 0;
           console.error("Falha ao analisar o frame", error);
         }
       }
@@ -2313,8 +2322,8 @@ export default function App() {
                 <i />
                 {cameraState === "ready"
                   ? handVisible
-                    ? "Mão detectada"
-                    : "Aguardando mão"
+                    ? "Mão acompanhada"
+                    : "Confirmando mão"
                   : cameraState === "loading"
                     ? "Preparando"
                     : cameraState === "error"
