@@ -1,3 +1,4 @@
+import PostureFeedback from "./PostureFeedback";
 import {
   useCallback,
   useEffect,
@@ -2408,6 +2409,8 @@ export default function App() {
                 </div>
               )}
             </div>
+
+            <PostureFeedback key={cameraFacing + cameraState} video={videoRef} ready={cameraState === "ready" && !isSwitchingCamera} source={cameraFacing} />
 
             <div className="instrument-tracker">
               <div className="instrument-tracker-heading">

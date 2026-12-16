@@ -30,3 +30,5 @@ própria licença.
 Autenticação e sincronização usam o SDK Web do Firebase. O vídeo permanece no
 dispositivo; somente calibração e resumos de sessão são enviados ao projeto
 Firebase configurado pelo responsável pelo aplicativo.
+
+**Postura no treino:** [MediaPipe Pose Landmarker Lite, float16 v1](https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task), SHA-256 `59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a`; runtime WASM do pacote instalado @mediapipe/tasks-vision 1.0.1. Distribuição sem alterações, licença Apache 2.0 em `public/models/pose-license.txt`.

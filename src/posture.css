@@ -1,0 +1,4 @@
+.posture-panel{margin:1rem 0;padding:1rem;border:1px solid currentColor;border-radius:1rem}
+.posture-panel h3{margin:0}.posture-panel .button{min-height:44px}
+.posture-panel dl>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));gap:.25rem;padding:.3rem 0}
+.posture-panel dd{margin:0}.posture-panel small{display:block;margin-top:.5rem}
