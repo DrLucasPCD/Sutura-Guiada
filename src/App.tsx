@@ -690,7 +690,10 @@ export default function App() {
   const trackingTargetRef = useRef<"needle" | "thread" | null>(null);
   const [trackingTarget, setTrackingTarget] =
     useState<TrackingTarget | null>(null);
-  useEffect(() => { trackingTargetRef.current = trackingTarget; }, [trackingTarget]);
+  useEffect(() => {
+    trackingTargetRef.current = trackingTarget;
+    if (trackingTarget) canvasRef.current?.scrollIntoView({ block: "center", inline: "nearest" });
+  }, [trackingTarget]);
   const [needleColor, setNeedleColor] = useState<InstrumentTarget | null>(null);
   const [threadColor, setThreadColor] = useState<InstrumentTarget | null>(null);
   const [needleTrack, setNeedleTrack] =
