@@ -67,8 +67,7 @@ import {
   type SessionSummary,
 } from "./lib/firebase";
 
-const WASM_PATH =
-  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.0.1/wasm";
+const WASM_PATH = "/models/posture-wasm-v1";
 const MODEL_PATH = "/models/hand_landmarker.task";
 const CALIBRATION_DURATION_MS = 10_000;
 const FEEDBACK_COOLDOWN_MS = 5_500;
@@ -667,8 +666,8 @@ export default function App() {
   );
   const [voiceEnabled, setVoiceEnabled] = useState(true);
   const [volume, setVolume] = useState(0.85);
-  const [handVisible, setHandVisible] = useState(false);
   const [detectedHand, setDetectedHand] = useState("—");
+  const [trackedSides, setTrackedSides] = useState("");
   const [feedback, setFeedback] = useState<Feedback>({
     code: "welcome",
     text: "Ative a câmera para preparar seu espaço de treino.",
@@ -1226,7 +1225,7 @@ export default function App() {
     );
   };
 
-  const drawHands = useCallback((landmarks: NormalizedLandmark[][]) => {
+  const drawHands = useCallback((landmarks: Partial<Record<"Left" | "Right", NormalizedLandmark[]>>) => {
     const canvas = canvasRef.current;
     const video = videoRef.current;
     if (!canvas || !video || !video.videoWidth) return;
@@ -1244,14 +1243,15 @@ export default function App() {
     context.clearRect(0, 0, canvas.width, canvas.height);
     const drawing = new DrawingUtils(context);
 
-    for (const hand of landmarks) {
+    for (const [side, hand] of Object.entries(landmarks)) {
+      const ink=side==="Left"?"#c8adff":"#77e2c8";
       drawing.drawConnectors(hand, HandLandmarker.HAND_CONNECTIONS, {
-        color: "#77e2c8",
+        color: ink,
         lineWidth: 3,
       });
       drawing.drawLandmarks(hand, {
         color: "#ffffff",
-        fillColor: "#0b6f67",
+        fillColor: side==="Left"?"#5b4380":"#0b6f67",
         lineWidth: 2,
         radius: 4,
       });
@@ -1286,6 +1286,7 @@ export default function App() {
         context.stroke();
         context.restore();
       }
+      setDetectedHand(handedness === "Left" ? "Esquerda" : "Direita");
       if (tracked.restart) {
         if (isCalibratingRef.current && timestamp >= calibrationEndRef.current) finishCalibration();
         recentSpeedsRef.current = [];
@@ -1295,14 +1296,11 @@ export default function App() {
           observeCompletionSignals(null, 0, timestamp, false);
         }
         lastDetectionAtRef.current = timestamp;
-        setHandVisible(true);
         if (sessionRunningRef.current) frameCountersRef.current.visible += 1;
         return;
       }
       recentSpeedsRef.current = [...recentSpeedsRef.current.slice(-23), speed];
       lastDetectionAtRef.current = timestamp;
-      setHandVisible(true);
-      setDetectedHand(handedness === "Left" ? "Esquerda" : "Direita");
 
       if (!needleTrackRef.current) {
         appendTechniqueTrajectory(point, speed, timestamp, "hand");
@@ -1393,14 +1391,15 @@ export default function App() {
   const runDetectionLoop = useCallback(() => {
     let lastInferenceAt = 0;
     let lastVideoTime = -1;
+    let cameraSource: MediaProvider | null = null;
     let clearedStaleFrame = true;
     let lastSide = dominantHandRef.current;
     let associateHands = createHandContinuity<NormalizedLandmark>();
 
     const clearTracking = () => {
       associateHands = createHandContinuity<NormalizedLandmark>();
-      drawHands([]);
-      setHandVisible(false);
+      drawHands({});
+      setTrackedSides("");
       setDetectedHand("—");
       previousWristRef.current = null;
       centeredFramesRef.current = 0;
@@ -1413,6 +1412,14 @@ export default function App() {
       const video = videoRef.current;
       const detector = detectorRef.current;
       const now = performance.now();
+      const source = video?.srcObject ?? null;
+      if (source !== cameraSource) {
+        cameraSource = source;
+        lastVideoTime = -1;
+        lastInferenceAt = 0;
+        clearedStaleFrame = true;
+        clearTracking();
+      }
 
       if (!clearedStaleFrame && now - lastInferenceAt >= 450 &&
           (!video || video.readyState < 2 || video.currentTime === lastVideoTime)) {
@@ -1424,16 +1431,32 @@ export default function App() {
         lastInferenceAt = now;
         lastVideoTime = video.currentTime;
         try {
-          const result = await detector.detectForVideo(video, now);
+          // Expire visual and practice continuity even while a worker is busy.
+          let late = false;
+          const watchdog = window.setTimeout(() => {
+            if (detectorRef.current !== detector) return;
+            late = true;
+            clearedStaleFrame = true;
+            clearTracking();
+          }, 450);
+          const result = await Promise.resolve().then(() => detector.detectForVideo(video, now))
+            .finally(() => window.clearTimeout(watchdog));
           if (detectorRef.current !== detector) return;
+          if (late || video.srcObject!==source || performance.now() - now >= 450) {
+            clearedStaleFrame = true;
+            clearTracking();
+            if(detectorRef.current)animationFrameRef.current=requestAnimationFrame(detect);
+            return;
+          }
           clearedStaleFrame = false;
           if (lastSide !== dominantHandRef.current) {
             lastSide = dominantHandRef.current;
             associateHands = createHandContinuity<NormalizedLandmark>();
             previousWristRef.current = null;
           }
-          const hands = associateHands(result.landmarks, result.handedness, now);
-          drawHands(Object.values(hands));
+          const hands = associateHands(result.landmarks, result.worldLandmarks, result.handedness, now);
+          drawHands(hands);
+          setTrackedSides(hands.Left&&hands.Right?"Duas mãos acompanhadas":hands.Left?"Esquerda acompanhada":hands.Right?"Direita acompanhada":"");
           processInstrumentTracking(video, now);
 
           if (sessionRunningRef.current) {
@@ -1452,7 +1475,6 @@ export default function App() {
           } else {
             setDetectedHand("—");
             centeredFramesRef.current = 0;
-            setHandVisible(false);
             previousWristRef.current = null;
             if (!needleTrackRef.current) {
               observeCompletionSignals(null, 0, now, false);
@@ -1616,7 +1638,7 @@ export default function App() {
       let backgroundDetector: HandWorker | null = null;
       try {
         backgroundDetector = new HandWorker();
-        await backgroundDetector.initialize(WASM_PATH, new URL(MODEL_PATH, location.origin).href);
+        await backgroundDetector.initialize(new URL(WASM_PATH, location.origin).href, new URL(MODEL_PATH, location.origin).href);
         detectorRef.current = backgroundDetector;
       } catch {
         backgroundDetector?.close();
@@ -1626,9 +1648,9 @@ export default function App() {
       const commonOptions = {
         runningMode: "VIDEO" as const,
         numHands: 2,
-        minHandDetectionConfidence: 0.55,
+        minHandDetectionConfidence: 0.6,
         minHandPresenceConfidence: 0.5,
-        minTrackingConfidence: 0.5,
+        minTrackingConfidence: 0.55,
       };
 
       try {
@@ -1679,9 +1701,9 @@ export default function App() {
     const nextFacing: CameraFacingMode =
       previousFacing === "environment" ? "user" : "environment";
     setIsSwitchingCamera(true);
+    setTrackedSides("");
     resetCompletionCandidate(true);
     setCameraError("");
-    setHandVisible(false);
     setDetectedHand("—");
     const overlayContext = canvasRef.current?.getContext("2d");
     if (overlayContext && canvasRef.current) {
@@ -1783,7 +1805,7 @@ export default function App() {
     setIsCalibrating(false);
     setCalibrationProgress(0);
     setCameraState("idle");
-    setHandVisible(false);
+    setTrackedSides("");
     setIsSessionRunning(false);
     sessionRunningRef.current = false;
     resetCompletionCandidate();
@@ -2337,9 +2359,7 @@ export default function App() {
               <span className={`status-dot status-${cameraState}`}>
                 <i />
                 {cameraState === "ready"
-                  ? handVisible
-                    ? "Mão acompanhada"
-                    : "Confirmando mão"
+                  ? trackedSides || "Confirmando mãos"
                   : cameraState === "loading"
                     ? "Preparando"
                     : cameraState === "error"

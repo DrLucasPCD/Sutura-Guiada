@@ -1,44 +1,54 @@
-import { gripCenter } from "./visualMotion";
 import type { Point3D } from "./motionAnalysis";
 
 export type Side = "Left" | "Right";
 type Category = { categoryName: string; score: number };
-type Observation<T> = { hand: T[]; point: Point3D; time: number };
+type Track = { wrist: Point3D; time: number; streak: number; confirmed: boolean };
 const sides = ["Left", "Right"] as const;
-const distance = (a: Point3D, b: Point3D) => Math.hypot(a.x - b.x, a.y - b.y);
+const gap = (a: Point3D, b: Point3D) => Math.hypot(a.x - b.x, a.y - b.y);
+const valid = (p: Point3D[] | undefined) =>
+  p?.length === 21 && p.every(v => [v.x, v.y, v.z].every(Number.isFinite)) &&
+  Math.hypot(p[0].x-p[9].x,p[0].y-p[9].y,p[0].z-p[9].z) > .004;
 
-// Return measured frames only. A missing, contradictory or crossing frame cannot
-// bridge two motion samples. Two compatible frames are needed after any gap.
+// Adapted from Mapa Clínico, Mão ao Vivo (hand-association.ts).
+// Use the wrist to assign a hand; opposing grips can meet during training.
+// Raw detector coordinates only. Do not associate using the mirrored preview.
 export function createHandContinuity<T extends Point3D>() {
-  const previous: Partial<Record<Side, Observation<T>>> = {};
-  const pending: Partial<Record<Side, Observation<T>>> = {};
-  return (landmarks: T[][], labels: Category[][], time: number) => {
+  const tracks = new Map<Side, Track>();
+  return (landmarks: T[][], world: Point3D[][], labels: Category[][], time: number) => {
+    for (const [side, track] of tracks) if (time - track.time > 480 || time <= track.time) tracks.delete(side);
     const candidates = landmarks.flatMap((hand, i) => {
       const label = labels[i]?.[0];
-      const point = hand.length >= 21 && hand.every(p => Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z)) && gripCenter(hand);
-      return point ? [{ hand, point, label, time }] : [];
+      return valid(hand) && valid(world[i])
+        ? [{ hand, wrist: hand[0], label }]
+        : [];
     });
-    const last = { ...previous };
+    const last = new Map(tracks);
+    const contradicted = candidates.length === 2 && sides.every(s => last.get(s)?.confirmed) &&
+      candidates.every(c => {
+        const side = c.label?.categoryName;
+        if (c.label.score < .68 || (side !== "Left" && side !== "Right")) return false;
+        const same = last.get(side)!, other = last.get(side === "Left" ? "Right" : "Left")!;
+        return gap(c.wrist, other.wrist) + .075 < gap(c.wrist, same.wrist);
+      });
+    const closeWrists = candidates.length === 2 && gap(candidates[0].wrist, candidates[1].wrist) < .075;
     const accepted: Partial<Record<Side, T[]>> = {};
     for (const side of sides) {
-      const matches = candidates.filter(c => c.label?.categoryName === side && c.label.score >= .7);
-      const next = matches.length === 1 ? matches[0] : null;
-      const old = last[side];
-      const other = last[side === "Left" ? "Right" : "Left"];
-      const fresh = (p: Observation<T> | undefined) => p && time > p.time && time - p.time <= 350;
-      const ambiguous = next && (
-        candidates.some(c => c !== next && distance(c.point, next.point) < .10) ||
-        (fresh(old) && fresh(other) && old && other &&
-         distance(next.point, other.point) + .035 < distance(next.point, old.point)));
-      if (!next || ambiguous) {
-        delete pending[side];
+      const matches = candidates.filter(c => c.label?.categoryName === side && c.label.score >= .68);
+      const next = matches.length === 1 && !contradicted && !closeWrists ? matches[0] : undefined;
+      const prior = last.get(side);
+      const other = last.get(side === "Left" ? "Right" : "Left");
+      const otherIsCloser = next && prior?.confirmed && other?.confirmed &&
+        gap(next.wrist, other.wrist) + .075 < gap(next.wrist, prior.wrist);
+      if (!next || otherIsCloser || (prior?.confirmed && gap(next.wrist, prior.wrist) > .27)) {
+        // Keep an unobserved identity briefly to guard against swaps, but drop
+        // its continuity. Never feed an old or interpolated sample to scoring.
+        if (prior) tracks.set(side, { ...prior, streak: 0 });
         continue;
       }
-      const prior = pending[side];
-      pending[side] = next;
-      if (!fresh(prior) || !prior || distance(prior.point, next.point) > .15) continue;
-      previous[side] = next;
-      accepted[side] = next.hand;
+      const compatible = prior && time - prior.time <= 230 && gap(next.wrist, prior.wrist) <= .22;
+      const streak = (compatible ? prior.streak : 0) + 1;
+      tracks.set(side, { wrist: next.wrist, time, streak, confirmed: !!prior?.confirmed || streak >= 3 });
+      if (streak >= 3) accepted[side] = next.hand;
     }
     return accepted;
   };

@@ -8,7 +8,7 @@ self.onmessage = async ({ data }) => {
       detector = await HandLandmarker.createFromOptions(vision, {
         baseOptions: { modelAssetPath: data.model, delegate: "CPU" },
         runningMode: "VIDEO", numHands: 2,
-        minHandDetectionConfidence: 0.55, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
+        minHandDetectionConfidence: 0.6, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.55,
       });
       self.postMessage({ id: data.id, result: null });
     } else {

@@ -147,3 +147,13 @@ Consulte [docs/PLANO_DE_EXECUCAO.md](docs/PLANO_DE_EXECUCAO.md).
 - Código deste projeto: licença MIT.
 
 Veja [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) para detalhes.
+
+
+### Rastreamento das duas mãos
+O Sutura Guiada e o Mapa Clínico usam o mesmo arquivo de pesos Hand Landmarker
+(SHA-256 `fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1`).
+A associação do Mão ao Vivo foi adaptada para o treino: separa as mãos pelos
+punhos, mesmo quando as pontas dos dedos se aproximam. O roxo indica esquerda e
+o verde, direita. A câmera não envia quadros; perda de visibilidade não gera
+amostras inventadas. A avaliação da agulha, do fio e a confirmação de passagens
+continuam independentes do rastreamento das mãos.
