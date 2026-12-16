@@ -29,11 +29,9 @@ import {
   type FeedbackCode,
 } from "./lib/voiceCoach";
 import {
-  sampleColorTarget,
-  trackColor,
-  type ColorTarget,
   type ColorTrackResult,
 } from "./lib/colorTracking";
+import { calibrateInstrument, detectInstrument, type InstrumentTarget } from "./lib/instrumentTracking";
 import {
   SUTURE_TECHNIQUES,
   TECHNIQUE_BY_ID,
@@ -621,8 +619,8 @@ export default function App() {
   const frameCountersRef = useRef({ total: 0, visible: 0 });
   const conditionCountersRef = useRef({ fast: 0, unstable: 0, edge: 0 });
   const colorTargetsRef = useRef<{
-    needle: ColorTarget | null;
-    thread: ColorTarget | null;
+    needle: InstrumentTarget | null;
+    thread: InstrumentTarget | null;
   }>({ needle: null, thread: null });
   const needleTrackRef = useRef<ColorTrackResult | null>(null);
   const threadTrackRef = useRef<ColorTrackResult | null>(null);
@@ -689,10 +687,12 @@ export default function App() {
   const [prediction, setPrediction] =
     useState<TechniquePrediction | null>(null);
   const [isIdentifyingTechnique, setIsIdentifyingTechnique] = useState(false);
+  const trackingTargetRef = useRef<"needle" | "thread" | null>(null);
   const [trackingTarget, setTrackingTarget] =
     useState<TrackingTarget | null>(null);
-  const [needleColor, setNeedleColor] = useState<ColorTarget | null>(null);
-  const [threadColor, setThreadColor] = useState<ColorTarget | null>(null);
+  useEffect(() => { trackingTargetRef.current = trackingTarget; }, [trackingTarget]);
+  const [needleColor, setNeedleColor] = useState<InstrumentTarget | null>(null);
+  const [threadColor, setThreadColor] = useState<InstrumentTarget | null>(null);
   const [needleTrack, setNeedleTrack] =
     useState<ColorTrackResult | null>(null);
   const [threadTrack, setThreadTrack] =
@@ -1053,15 +1053,16 @@ export default function App() {
 
   const processInstrumentTracking = useCallback(
     (video: HTMLVideoElement, timestamp: number) => {
-      if (!trackingCanvasRef.current) {
-        trackingCanvasRef.current = document.createElement("canvas");
-      }
+      if (!colorTargetsRef.current.needle && !colorTargetsRef.current.thread && !trackingTargetRef.current) return;
+      if (!trackingCanvasRef.current) trackingCanvasRef.current = document.createElement("canvas");
       const processingCanvas = trackingCanvasRef.current;
-      processingCanvas.width = 320;
-      processingCanvas.height = Math.max(
-        180,
-        Math.round((video.videoHeight / video.videoWidth) * 320),
-      );
+      const scale = Math.min(1, 440 / Math.max(video.videoWidth, video.videoHeight));
+      const width = Math.max(1, Math.round(video.videoWidth * scale));
+      const height = Math.max(1, Math.round(video.videoHeight * scale));
+      if (processingCanvas.width !== width || processingCanvas.height !== height) {
+        processingCanvas.width = width;
+        processingCanvas.height = height;
+      }
       const processingContext = processingCanvas.getContext("2d", {
         willReadFrequently: true,
       });
@@ -1080,45 +1081,36 @@ export default function App() {
         processingCanvas.height,
       );
 
-      const needleResult = colorTargetsRef.current.needle
-        ? trackColor(image, colorTargetsRef.current.needle, {
-            minPixels: 5,
-            previous: needleTrackRef.current,
-            stride: 2,
-            hueTolerance: 16,
-            saturationTolerance: 0.28,
-            valueTolerance: 0.34,
-          })
-        : null;
-      const threadResult = colorTargetsRef.current.thread
-        ? trackColor(image, colorTargetsRef.current.thread, {
-            minPixels: 4,
-            stride: 2,
-            hueTolerance: 20,
-            saturationTolerance: 0.34,
-            valueTolerance: 0.4,
-          })
-        : null;
+      const needle = colorTargetsRef.current.needle;
+      const thread = colorTargetsRef.current.thread;
+      const needleResult = needle ? detectInstrument(image, needle, needleTrackRef.current) : null;
+      const threadResult = thread ? detectInstrument(image, thread, threadTrackRef.current) : null;
+      // Two calibrated targets must not share the same component.
+      const overlapping = needleResult && threadResult && needleResult.points.some(p =>
+        threadResult.points.some(q => p.x === q.x && p.y === q.y),
+      );
+      const visibleNeedle = overlapping ? null : needleResult;
+      const visibleThread = overlapping ? null : threadResult;
 
-      needleTrackRef.current = needleResult;
-      threadTrackRef.current = threadResult;
-      setNeedleTrack(needleResult);
-      setThreadTrack(threadResult);
+      needleTrackRef.current = visibleNeedle;
+      threadTrackRef.current = visibleThread;
+      setNeedleTrack(visibleNeedle);
+      setThreadTrack(visibleThread);
 
       const canvas = canvasRef.current;
       const context = canvas?.getContext("2d");
       if (!canvas || !context) return;
 
-      if (threadResult) {
+      if (visibleThread) {
         context.save();
         context.fillStyle = "#38d6ff";
-        context.globalAlpha = 0.34;
-        for (const point of threadResult.points) {
+        context.globalAlpha = 0.7;
+        for (const point of visibleThread.points) {
           context.beginPath();
           context.arc(
             point.x * canvas.width,
             point.y * canvas.height,
-            3.5,
+            Math.max(1.6, canvas.width * 0.0024),
             0,
             Math.PI * 2,
           );
@@ -1127,8 +1119,8 @@ export default function App() {
         context.restore();
       }
 
-      if (needleResult) {
-        const point = { x: needleResult.x, y: needleResult.y, z: 0 };
+      if (visibleNeedle) {
+        const point = { x: visibleNeedle.x, y: visibleNeedle.y, z: 0 };
         const previous = previousNeedleRef.current;
         const speed = previous
           ? calculateSpeed(previous.point, point, timestamp - previous.time)
@@ -1154,13 +1146,19 @@ export default function App() {
         }
 
         context.save();
+        context.fillStyle = "#ffd166";
+        for (const point of visibleNeedle.points) {
+          context.beginPath();
+          context.arc(point.x * canvas.width, point.y * canvas.height, Math.max(1.6, canvas.width * 0.0024), 0, Math.PI * 2);
+          context.fill();
+        }
         context.strokeStyle = "#ffd166";
         context.fillStyle = "rgb(255 209 102 / 24%)";
         context.lineWidth = 4;
         context.beginPath();
         context.arc(
-          needleResult.x * canvas.width,
-          needleResult.y * canvas.height,
+          visibleNeedle.x * canvas.width,
+          visibleNeedle.y * canvas.height,
           12,
           0,
           Math.PI * 2,
@@ -1194,31 +1192,31 @@ export default function App() {
       trackingCanvasRef.current.width,
       trackingCanvasRef.current.height,
     );
-    const target = sampleColorTarget(
-      image,
-      normalizedX * image.width,
-      normalizedY * image.height,
-      3,
-    );
-
-    if (target.s < 0.24) {
+    const target = calibrateInstrument(image, normalizedX * image.width, normalizedY * image.height, trackingTarget);
+    if (!target) {
       setFeedback({
         code: "tracking_low_contrast",
-        text: "A cor escolhida tem pouco contraste. Use agulha de treino marcada e fio colorido sobre fundo neutro.",
+        text: "Não consegui isolar a peça nesse ponto. Aproxime a câmera, ilumine sem reflexo e toque no corpo da agulha ou no fio sobre fundo liso.",
         tone: "attention",
       });
       return;
     }
 
     colorTargetsRef.current[trackingTarget] = target;
-    if (trackingTarget === "needle") setNeedleColor(target);
-    else setThreadColor(target);
+    if (trackingTarget === "needle") {
+      needleTrackRef.current = null;
+      previousNeedleRef.current = null;
+      setNeedleColor(target);
+    } else {
+      threadTrackRef.current = null;
+      setThreadColor(target);
+    }
     setTrackingTarget(null);
     deliverCustomFeedback(
       `tracking_${trackingTarget}_ready`,
       trackingTarget === "needle"
-        ? "Cor da ponta calibrada. Vou acompanhar a trajetória amarela."
-        : "Cor do fio calibrada. Vou destacar o fio em azul.",
+        ? "Agulha de treino calibrada. O amarelo mostra a parte visível, não a posição exata da ponta."
+        : "Fio calibrado. Vou destacar os trechos visíveis em azul.",
       "success",
       true,
     );
@@ -1698,7 +1696,7 @@ export default function App() {
       setThreadTrack(null);
       setFeedback({
         code: "camera_switched",
-        text: `Câmera ${activeFacing === "environment" ? "traseira" : "frontal"} ativada. Recalibre as cores da ponta e do fio para esta câmera.`,
+        text: `Câmera ${activeFacing === "environment" ? "traseira" : "frontal"} ativada. Recalibre a agulha e o fio para esta câmera.`,
         tone: "success",
       });
     } catch (switchError) {
@@ -2332,7 +2330,7 @@ export default function App() {
                 aria-hidden={!trackingTarget}
                 aria-label={
                   trackingTarget
-                    ? `Clique sobre ${trackingTarget === "needle" ? "a marca colorida próxima à ponta da agulha" : "o fio colorido"}`
+                    ? `Clique sobre ${trackingTarget === "needle" ? "o corpo visível da agulha de treino" : "o fio de treino"}`
                     : undefined
                 }
                 onClick={handleTrackingCalibrationClick}
@@ -2405,9 +2403,9 @@ export default function App() {
               {trackingTarget && (
                 <div className="tracking-calibration-overlay" role="status">
                   <strong>
-                    Clique na imagem sobre {trackingTarget === "needle" ? "a marca da ponta" : "o fio"}
+                    Toque na imagem sobre {trackingTarget === "needle" ? "o corpo da agulha" : "o fio"}
                   </strong>
-                  <span>Escolha uma área colorida, bem iluminada e diferente do fundo.</span>
+                  <span>Mantenha a peça parada sobre fundo liso e contrastante. Afaste outras peças da área.</span>
                 </div>
               )}
             </div>
@@ -2417,8 +2415,8 @@ export default function App() {
             <div className="instrument-tracker">
               <div className="instrument-tracker-heading">
                 <div>
-                  <strong>Ponta da agulha e fio</strong>
-                  <span>Rastreamento por cor · simulador</span>
+                  <strong>Agulha e fio de treino</strong>
+                  <span>Câmera · contraste e forma · simulador</span>
                 </div>
                 <span className="beta-badge">beta</span>
               </div>
@@ -2436,8 +2434,8 @@ export default function App() {
                     }
                   />
                   <span>
-                    <strong>{needleColor ? "Ponta calibrada" : "Calibrar ponta"}</strong>
-                    <small>{needleTrack ? "Visível" : needleColor ? "Não localizada" : "Clique para começar"}</small>
+                    <strong>{needleColor ? "Agulha calibrada" : "Calibrar agulha"}</strong>
+                    <small>{needleTrack ? "Sinal visível" : needleColor ? "Sem sinal confiável" : "Toque para começar"}</small>
                   </span>
                 </button>
                 <button
@@ -2454,18 +2452,21 @@ export default function App() {
                   />
                   <span>
                     <strong>{threadColor ? "Fio calibrado" : "Calibrar fio"}</strong>
-                    <small>{threadTrack ? "Visível" : threadColor ? "Não localizado" : "Clique para começar"}</small>
+                    <small>{threadTrack ? "Sinal visível" : threadColor ? "Sem sinal confiável" : "Toque para começar"}</small>
                   </span>
                 </button>
               </div>
               <div className="tracker-disclaimer">
                 <span>
-                  Use agulha exclusiva de treino com marca colorida próxima à ponta e fio contrastante.
-                  Nunca marque nem reutilize material clínico.
+                  Apenas bancada de treino. Use fundo liso, boa luz e fio contrastante. O amarelo indica a região visível da agulha e o azul, o fio. Oclusão, reflexos e objetos parecidos podem interromper a detecção.
                 </span>
-                {(needleColor || threadColor) && (
+                {trackingTarget ? (
+                  <button className="text-button" onClick={() => setTrackingTarget(null)}>
+                    Cancelar seleção
+                  </button>
+                ) : (needleColor || threadColor) && (
                   <button className="text-button" onClick={clearInstrumentTracking}>
-                    Limpar cores
+                    Limpar calibração
                   </button>
                 )}
               </div>

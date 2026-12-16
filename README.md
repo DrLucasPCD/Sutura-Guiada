@@ -19,7 +19,7 @@ fornece orientações visuais e por voz durante o exercício.
 - 47 mensagens de voz geradas com `Trelis/piper-pt-br-faber-medium`;
 - cinco técnicas com instruções específicas e navegação por etapas;
 - seleção manual ou sugestão automática do tipo de sutura;
-- rastreamento por cor da ponta da agulha de treino e do fio;
+- rastreamento calibrado do corpo visível da agulha de treino e do fio por contraste, cor e forma;
 - sugestão experimental de conclusão, com confirmação/rejeição, marcação manual
   e opção de desfazer; pontos e passagens são registrados separadamente;
 - login Google com sincronização do perfil motor e histórico no Firestore;
@@ -46,11 +46,11 @@ disponível, a mão principal é usada e a confiança máxima é reduzida.
 
 1. Ative a câmera e posicione o pad em uma superfície estável.
 2. Escolha a mão principal.
-3. Opcionalmente, calibre a cor da ponta e do fio usando material de simulação
-   contrastante.
+3. Opcionalmente, selecione o corpo da agulha e o fio na câmera, um por vez,
+   em material de bancada com fundo liso, boa luz e contraste.
 4. Faça a calibração movimentando o instrumento no seu ritmo confortável.
 5. Selecione uma técnica ou use o modo automático.
-6. O aplicativo acompanha mão, ponta e fio e apresenta uma orientação por vez.
+6. O aplicativo acompanha mão, agulha e fio e apresenta uma orientação por vez.
 7. Ao pausar, as métricas agregadas são salvas na conta Google conectada.
 
 ## Executar localmente
@@ -96,9 +96,9 @@ Authentication e Cloud Firestore habilitados. Consulte
 ```text
 Câmera do navegador
         ↓
-MediaPipe + rastreamento calibrado por cor
+MediaPipe + rastreamento calibrado por contraste, cor e forma
         ↓
-Trajetória da mão, ponta e fio
+Trajetória da mão, agulha e fio
         ↓
 Perfil de calibração local
         ↓
@@ -115,10 +115,11 @@ numérico de calibração e resumos de sessão. O modelo de mãos está versiona
 
 ## Limitações conhecidas
 
-- A ponta e o fio são rastreados por cor e contraste; isso não equivale a um
-  detector clínico de objetos.
-- O rastreamento da ponta requer uma agulha exclusiva de simulação com marca
-  colorida próxima à ponta. Nunca modifique nem reutilize material clínico.
+- A agulha e o fio são rastreados no dispositivo por uma heurística calibrada de
+  contraste, cor e forma, não por um detector treinado ou clinicamente validado.
+  O amarelo segue a parte visível da agulha, não a posição exata da ponta. A
+  câmera não confirma a identidade do objeto; oclusão, reflexos e objetos
+  parecidos podem ocultar ou confundir o sinal. Use só materiais de simulação.
 - Velocidade e estabilidade são medidas normalizadas pela imagem; não são
   medidas clínicas.
 - Uma única câmera não mede com precisão a profundidade nem a tensão do fio.
