@@ -1,4 +1,5 @@
 import PostureFeedback from "./PostureFeedback";
+import { SessionReportButton } from "./SessionReport";
 import {
   useCallback,
   useEffect,
@@ -578,6 +579,7 @@ export function ProgressDashboard({ sessions }: { sessions: SessionSummary[] }) 
                 </dd>
               </div>
             </dl>
+            <SessionReportButton session={session} label="Relatório desta sessão" />
             {session.completionTrackingVersion === undefined && (
               <small>Contagem não registrada nesta sessão antiga.</small>
             )}
@@ -702,6 +704,7 @@ export default function App() {
     "local" | "loading" | "synced" | "error"
   >("local");
   const [sessionHistory, setSessionHistory] = useState<SessionSummary[]>([]);
+  const [lastReport, setLastReport] = useState<SessionSummary | null>(null);
   const practice = useRef(new Practice());
   const personal = useRef<number | null>(null);
   const usual = useMemo(() => reference(sessionHistory, selectedTechniqueId ?? "", profile?.createdAt),
@@ -1474,19 +1477,14 @@ export default function App() {
       confirmedProgress.pointTimesSeconds.length > 0 ||
       confirmedProgress.passageTimesSeconds.length > 0;
     if (
-      sessionSavedRef.current ||
-      !user ||
-      !cloudSyncEnabledRef.current ||
       !techniqueId ||
       (aggregate.count < 10 && !hasConfirmedProgress)
     ) {
       return;
     }
 
-    sessionSavedRef.current = true;
     const currentStats = statsRef.current;
     const hasReliableMotionSummary = aggregate.count >= 10;
-    const savedUserId = user.uid;
     const summary: SessionSummary = {
       measurementVersion: profileRef.current?.trackingMethod ? 4 : 3,
       completionTrackingVersion: 1,
@@ -1516,6 +1514,10 @@ export default function App() {
       createdAt: new Date().toISOString(),
     };
 
+    setLastReport(summary);
+    if (sessionSavedRef.current || !user || !cloudSyncEnabledRef.current) return;
+    sessionSavedRef.current = true;
+    const savedUserId = user.uid;
     setSyncStatus("loading");
     void saveSessionSummary(user.uid, summary)
       .then(() => {
@@ -2798,6 +2800,14 @@ export default function App() {
             </article>
           </div>
         </section>
+
+        {lastReport && !isSessionRunning && (
+          <section className="history-section" aria-labelledby="report-title">
+            <h2 id="report-title">Relatório do último treino registrado</h2>
+            <p>Gere o PDF das métricas deste treino, sem enviar imagens ou dados adicionais.</p>
+            <SessionReportButton session={lastReport} />
+          </section>
+        )}
 
         <section className="history-section" aria-labelledby="history-title">
           <div className="metrics-heading">
