@@ -2,6 +2,14 @@ import { expect, it } from "vitest";
 import { createHandContinuity } from "./handContinuity";
 
 const label = (categoryName: string, score = .95) => [{ categoryName, score }];
+it("recovers a nearby wrist after a single empty frame without filling the gap", () => {
+  const track = follow(), a = hand(.2);
+  for (const t of [100,200,300]) track([a],[label("Left")],t);
+  expect(track([],[],400)).toEqual({});
+  expect(track([a],[label("Left")],500)).toEqual({Left:a});
+  track([],[],600);
+  expect(track([hand(.4)],[label("Left")],700)).toEqual({});
+});
 const hand = (x: number, tipX = x) => Array.from({ length: 21 }, (_, i) => ({
   x: i === 0 ? x : tipX + (i % 4 - 1) * .012,
   y: i === 0 ? .70 : .58 - (i % 4) * .025,

@@ -45,6 +45,8 @@ import {
 import { gripCenter, trackMotion } from "./lib/visualMotion";
 import { createHandContinuity } from "./lib/handContinuity";
 import { edgeCue } from "./lib/voiceCoach";
+import { signalCue } from "./lib/voiceCoach";
+import { handSettings } from "./lib/handContinuity";
 import { Practice, reference } from "./lib/adaptive";
 import { Commands } from "./Commands";
 import {
@@ -733,6 +735,7 @@ export default function App() {
 
   useEffect(() => {
     voiceEnabledRef.current = voiceEnabled;
+    if (!voiceEnabled) voiceCoachRef.current.stop();
   }, [voiceEnabled]);
 
   useEffect(() => {
@@ -831,7 +834,7 @@ export default function App() {
       force = false,
     ): boolean => {
       const now = performance.now();
-      if (!force && now - lastFeedbackAtRef.current < feedbackIntervalRef.current) {
+      if (!force && (voiceCoachRef.current.busy || now - lastFeedbackAtRef.current < feedbackIntervalRef.current)) {
         return false;
       }
 
@@ -859,7 +862,7 @@ export default function App() {
       force = false,
     ): boolean => {
       const now = performance.now();
-      if (!force && now - lastFeedbackAtRef.current < feedbackIntervalRef.current) {
+      if (!force && (voiceCoachRef.current.busy || now - lastFeedbackAtRef.current < feedbackIntervalRef.current)) {
         return false;
       }
       lastFeedbackAtRef.current = now;
@@ -880,7 +883,7 @@ export default function App() {
 
   const liveAlert = useCallback((id: string, message: string, now: number) => {
     const last = lastAlertRef.current;
-    if (completionSuggestionRef.current || now - lastFeedbackAtRef.current < 2400 ||
+    if (completionSuggestionRef.current || voiceCoachRef.current.busy || now - lastFeedbackAtRef.current < 2400 ||
         now - last.time < (last.id === id ? Math.max(10000, feedbackIntervalRef.current) : 3000)) return false;
     lastAlertRef.current = { id, time: now };
     return deliverCustomFeedback(id, message, "attention", true);
@@ -897,11 +900,7 @@ export default function App() {
     );
 
     if (newProfile.sampleCount < 20) {
-      setFeedback({
-        code: "hand_missing",
-        text: "Não houve dados suficientes. Reposicione a câmera e tente calibrar novamente.",
-        tone: "attention",
-      });
+      deliverCustomFeedback("calibration_retry", "Poucas amostras. Afaste a câmera para incluir os punhos e repita a calibração.", "attention", true);
       return;
     }
 
@@ -921,7 +920,7 @@ export default function App() {
         });
     }
     deliverFeedback("calibration_complete", "success", true);
-  }, [deliverFeedback]);
+  }, [deliverFeedback, deliverCustomFeedback]);
 
   const resetCompletionCandidate = useCallback((clearProgress = false) => {
     completionTrackerRef.current = resetCompletionTracker(
@@ -968,10 +967,10 @@ export default function App() {
 
       completionSuggestionRef.current = update.suggestion;
       setCompletionSuggestion(update.suggestion);
-      const label = update.suggestion.kind === "point" ? "um ponto" : "uma passagem";
+      const label = update.suggestion.kind === "point" ? "Terminou o ponto?" : "Terminou a passagem?";
       deliverCustomFeedback(
         `completion_suggestion_${update.suggestion.id}`,
-        `Sugestão experimental: o movimento parece compatível com ${label} concluído. Confirme ou rejeite na tela.`,
+        `${label} Confirme ou rejeite a sugestão.`,
         "attention",
         true,
       );
@@ -1000,7 +999,7 @@ export default function App() {
 
       const selected = selectedTechniqueRef.current;
       if (selected) {
-        if (timestamp - lastTechniqueCueAtRef.current > 13_000) {
+        if (!completionSuggestionRef.current && timestamp - lastTechniqueCueAtRef.current > 13_000) {
           const cue = getTechniqueMotionCue(
             selected,
             techniqueTrajectoryRef.current,
@@ -1031,8 +1030,6 @@ export default function App() {
             ? detected.confidence
             : Math.min(0.72, detected.confidence * 0.82),
       };
-      setPrediction(adjusted);
-
       if (
         adjusted.features.durationSeconds <
         TECHNIQUE_DETECTION_DURATION_MS / 1000
@@ -1041,6 +1038,7 @@ export default function App() {
       }
 
       identificationCompletedRef.current = true;
+      setPrediction(adjusted);
       setIsIdentifyingTechnique(false);
       const technique = TECHNIQUE_BY_ID[adjusted.techniqueId];
       {
@@ -1382,7 +1380,7 @@ export default function App() {
         timestamp - lastPositiveAtRef.current > 20_000
       ) {
         if (deliverCustomFeedback("live_steady", step
-          ? `Etapa ${techniqueStepIndexRef.current + 1}. Seu ritmo está estável. Mantenha essa velocidade.`
+          ? `Ritmo estável. Etapa ${techniqueStepIndexRef.current + 1}. ${step.title}.`
           : "Ritmo estável durante o movimento.", "success")) {
           lastPositiveAtRef.current = timestamp;
         }
@@ -1491,9 +1489,10 @@ export default function App() {
             }
             if (sessionRunningRef.current) {
               const missingFor = now - lastDetectionAtRef.current;
-              if (missingFor > 950) {
-                const side = dominantHandRef.current === "Left" ? "esquerda" : "direita";
-                liveAlert("live_missing", `Perdi a mão ${side}. Separe as mãos e mostre a palma e os dedos no centro da imagem.`, now);
+              if (missingFor > 1500) {
+                const left = dominantHandRef.current === "Left";
+                liveAlert("live_missing", signalCue(left, !!(left ? hands.Right : hands.Left),
+                  result.landmarks.length > 0, !!needleTrackRef.current), now);
               }
             }
           }
@@ -1651,9 +1650,7 @@ export default function App() {
       const commonOptions = {
         runningMode: "VIDEO" as const,
         numHands: 2,
-        minHandDetectionConfidence: 0.6,
-        minHandPresenceConfidence: 0.5,
-        minTrackingConfidence: 0.55,
+        ...handSettings,
       };
 
       try {
@@ -1830,11 +1827,7 @@ export default function App() {
     recentSpeedsRef.current = [];
     previousWristRef.current = null;
     calibrationEndRef.current = performance.now() + CALIBRATION_DURATION_MS;
-    setFeedback({
-      code: "welcome",
-      text: "Por 10 segundos, movimente o instrumento no seu ritmo confortável.",
-      tone: "neutral",
-    });
+    deliverCustomFeedback("calibration_start", "Mantenha o punho no quadro. Mova o instrumento no seu ritmo por dez segundos.", "neutral", true);
   };
 
   const startSession = () => {
@@ -2381,6 +2374,23 @@ export default function App() {
                 if (streamRef.current) recording.start(streamRef.current);
               }}
             />
+            {cameraState === "ready" && (
+              <div className="training-strip">
+                <button className={isSessionRunning ? "button pause" : "button primary"}
+                  disabled={isSwitchingCamera || isCalibrating}
+                  onClick={isSessionRunning ? pauseSession : prediction && !selectedTechniqueId ? confirmPrediction : startSession}>
+                  {isCalibrating ? "Calibrando…" : isSessionRunning ? "Pausar treino" :
+                    prediction && !selectedTechniqueId ? "Confirmar técnica" : profile ? "Iniciar treino" : "Calibrar mão"}
+                </button>
+                <div>
+                  <strong>{isCalibrating ? "Calibração · " + calibrationProgress + "%" :
+                    isSessionRunning ? "Treino ativo · " + formatTime(stats.elapsedSeconds)
+                    : prediction && !selectedTechniqueId ? TECHNIQUE_BY_ID[prediction.techniqueId].name
+                    : "Gravar vídeo e iniciar treino são ações separadas."}</strong>
+                  <div aria-live="polite">{feedback.text}</div>
+                </div>
+              </div>
+            )}
 
             <div
               className={`video-stage ${cameraFacing === "user" ? "is-user-facing" : "is-environment-facing"}`}
@@ -2431,7 +2441,8 @@ export default function App() {
               )}
               {cameraState === "ready" && (
                 <div className="guide-frame" aria-hidden="true">
-                  <span>Área recomendada</span>
+                  <span>{isSessionRunning ? trackedSides || "Procurando mãos" :
+                    isCalibrating ? "Calibrando" : "Prévia · treino parado"}</span>
                 </div>
               )}
               {cameraState === "ready" && (
@@ -2683,10 +2694,10 @@ export default function App() {
                 </button>
                 <button
                   className={`button ${isSessionRunning ? "pause" : "primary"}`}
-                  onClick={isSessionRunning ? pauseSession : startSession}
-                  disabled={cameraState !== "ready" || isCalibrating}
+                  onClick={isSessionRunning ? pauseSession : prediction && !selectedTechniqueId ? confirmPrediction : startSession}
+                  disabled={cameraState !== "ready" || isCalibrating || isSwitchingCamera}
                 >
-                  {isSessionRunning ? "Pausar sessão" : "Iniciar sessão"}
+                  {isSessionRunning ? "Pausar sessão" : prediction && !selectedTechniqueId ? "Confirmar técnica" : "Iniciar sessão"}
                 </button>
               </div>
             </section>

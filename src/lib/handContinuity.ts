@@ -1,5 +1,11 @@
 import type { Point3D } from "./motionAnalysis";
 
+export const handSettings = {
+  minHandDetectionConfidence: .38,
+  minHandPresenceConfidence: .4,
+  minTrackingConfidence: .45,
+};
+
 export type Side = "Left" | "Right";
 type Category = { categoryName: string; score: number };
 type Track = { wrist: Point3D; time: number; streak: number; confirmed: boolean };
@@ -42,11 +48,14 @@ export function createHandContinuity<T extends Point3D>() {
       if (!next || otherIsCloser || (prior?.confirmed && gap(next.wrist, prior.wrist) > .27)) {
         // Keep an unobserved identity briefly to guard against swaps, but drop
         // its continuity. Never feed an old or interpolated sample to scoring.
-        if (prior) tracks.set(side, { ...prior, streak: 0 });
+        const oneDrop = prior?.confirmed && prior.streak >= 3 && candidates.length === 0;
+        if (prior) tracks.set(side, { ...prior, streak: oneDrop ? -1 : 0 });
         continue;
       }
-      const compatible = prior && time - prior.time <= 230 && gap(next.wrist, prior.wrist) <= .22;
-      const streak = (compatible ? prior.streak : 0) + 1;
+      const compatible = prior && time - prior.time <= 350 && gap(next.wrist, prior.wrist) <= .22;
+      const recovered = compatible && prior.streak === -1 && next.label.score >= .85 &&
+        gap(next.wrist, prior.wrist) < .065;
+      const streak = recovered ? 3 : (compatible ? Math.max(0, prior.streak) : 0) + 1;
       tracks.set(side, { wrist: next.wrist, time, streak, confirmed: !!prior?.confirmed || streak >= 3 });
       if (streak >= 3) accepted[side] = next.hand;
     }

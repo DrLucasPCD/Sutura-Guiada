@@ -1,4 +1,5 @@
 import { FilesetResolver, HandLandmarker } from "@mediapipe/tasks-vision";
+import { handSettings } from "./handContinuity";
 
 let detector: HandLandmarker | undefined;
 self.onmessage = async ({ data }) => {
@@ -8,7 +9,7 @@ self.onmessage = async ({ data }) => {
       detector = await HandLandmarker.createFromOptions(vision, {
         baseOptions: { modelAssetPath: data.model, delegate: "CPU" },
         runningMode: "VIDEO", numHands: 2,
-        minHandDetectionConfidence: 0.6, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.55,
+        ...handSettings,
       });
       self.postMessage({ id: data.id, result: null });
     } else {

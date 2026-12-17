@@ -29,9 +29,22 @@ export function edgeCue(x: number, y: number, mirror: boolean) {
   return `Mão na borda ${edge} da tela. Volte ao centro.`;
 }
 
+export function signalCue(left: boolean, other: boolean, partial: boolean, needle: boolean) {
+  const side = left ? "esquerda" : "direita";
+  if (needle) return `A ponta continua visível. Perdi a mão ${side}.`;
+  if (other) return `Só vejo a ${left ? "direita" : "esquerda"}. Confira se a mão principal é a ${side}.`;
+  if (partial) return `Ainda não identifiquei a ${side}. Mantenha o punho e os dedos no quadro.`;
+  return "Mãos fora de vista. Inclua os punhos e o simulador no quadro.";
+}
+
 export class VoiceCoach {
   rate = 0.92;
   private activeAudio: HTMLAudioElement | null = null;
+
+  get busy() {
+    return !!(this.activeAudio && !this.activeAudio.ended && !this.activeAudio.paused) ||
+      !!window.speechSynthesis?.speaking || !!window.speechSynthesis?.pending;
+  }
 
   stop(): void {
     this.activeAudio?.pause();
@@ -46,7 +59,7 @@ export class VoiceCoach {
   async speakText(audioId: string, text: string, volume = 0.85): Promise<void> {
     this.stop();
 
-    if (!(audioId in voicePhrases)) {
+    if (voicePhrases[audioId as keyof typeof voicePhrases] !== text) {
       this.speakWithBrowser(text, volume);
       return;
     }

@@ -529,6 +529,22 @@ main {
   }
 }
 
+.training-strip {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin: 10px 14px;
+  padding: 12px;
+  background: #e9f7f3;
+  color: #123e3b;
+  border-radius: 14px;
+  font-size: 15px;
+  line-height: 1.45;
+}
+.training-strip > div { flex: 1 1 210px; }
+.training-strip button { min-height: 48px; }
+
 .video-stage {
   position: relative;
   overflow: hidden;
